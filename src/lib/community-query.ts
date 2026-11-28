@@ -1,7 +1,13 @@
-import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  CancelledError,
+  infiniteQueryOptions,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
+import { assertCurrentAuthIdentity, captureAuthIdentity } from "./auth";
 
 export type CommunityPerson = {
   user_id: string;
@@ -15,6 +21,80 @@ export type CommunityList = "incoming" | "outgoing" | "friends" | "blocked";
 export type CommunityAction =
   "send" | "accept" | "decline" | "cancel" | "remove" | "block" | "unblock";
 export const communityKey = (userId: string | undefined) => ["community", userId] as const;
+export const communityLeaderboardKey = (userId: string | undefined) =>
+  [...communityKey(userId), "leaderboard"] as const;
+const privacyKey = (userId: string | undefined) => [...communityKey(userId), "privacy-pending"];
+const revisions = new WeakMap<QueryClient, Map<string, number>>();
+
+/** Also protects old active observers when account cleanup starts refetching them. */
+export function communityReadGuard(userId: string | undefined, signal: AbortSignal) {
+  const revision = captureAuthIdentity();
+  const check = () => assertCurrentAuthIdentity(revision, signal, userId ?? null);
+  check();
+  return check;
+}
+
+export const communityPrivacyOptions = (userId: string | undefined) =>
+  queryOptions({
+    queryKey: privacyKey(userId),
+    enabled: false,
+    initialData: 0,
+    queryFn: () => 0,
+  });
+
+export function communityLeaderboardGuard(
+  client: QueryClient,
+  userId: string | undefined,
+  signal: AbortSignal,
+) {
+  const checkIdentity = communityReadGuard(userId, signal);
+  const revision = revisions.get(client)?.get(userId ?? "") ?? 0;
+  const check = () => {
+    checkIdentity();
+    if (
+      (client.getQueryData<number>(privacyKey(userId)) ?? 0) > 0 ||
+      revision !== (revisions.get(client)?.get(userId ?? "") ?? 0)
+    )
+      throw new CancelledError();
+  };
+  check();
+  return check;
+}
+
+export async function clearCommunityLeaderboard(client: QueryClient, userId: string) {
+  let accounts = revisions.get(client);
+  if (!accounts) revisions.set(client, (accounts = new Map()));
+  accounts.set(userId, (accounts.get(userId) ?? 0) + 1);
+  const filters = { queryKey: communityLeaderboardKey(userId) };
+  const cancelled = client.cancelQueries(filters, { silent: true });
+  // removeQueries alone can leave active observers holding their previous data.
+  // reset() clears those observers without starting a read during the relationship mutation.
+  for (const query of client.getQueryCache().findAll(filters)) query.reset();
+  await cancelled;
+}
+
+export async function withCommunityLeaderboardChange<T>(
+  client: QueryClient,
+  userId: string,
+  change: (checkIdentity: () => void) => Promise<T>,
+): Promise<T> {
+  const identity = captureAuthIdentity();
+  const checkIdentity = () => assertCurrentAuthIdentity(identity, undefined, userId);
+  checkIdentity();
+  client.setQueryData<number>(privacyKey(userId), (count = 0) => count + 1);
+  try {
+    await clearCommunityLeaderboard(client, userId);
+    checkIdentity();
+    const result = await change(checkIdentity);
+    checkIdentity();
+    return result;
+  } finally {
+    // Clear again even on timeout: the relationship may have committed server-side.
+    await clearCommunityLeaderboard(client, userId);
+    client.setQueryData<number>(privacyKey(userId), (count = 0) => Math.max(0, count - 1));
+    await client.invalidateQueries({ queryKey: communityLeaderboardKey(userId) });
+  }
+}
 const readPolicy = { staleTime: 30_000, retry: shouldRetryRead, retryDelay: readRetryDelay };
 export const normalizePeopleSearch = (query: string) =>
   query.trim().toLowerCase().replace(/^@/, "");
@@ -27,7 +107,9 @@ export const communityCountOptions = (userId: string | undefined, enabled = true
     enabled: !!userId && enabled,
     ...readPolicy,
     queryFn: async ({ signal }) => {
+      const check = communityReadGuard(userId, signal);
       const { data, error } = await supabase.rpc("community_incoming_count").abortSignal(signal);
+      check();
       if (error) throw error;
       return data ?? 0;
     },
@@ -42,9 +124,11 @@ export const communitySearchOptions = (userId: string | undefined, input: string
     enabled: !!userId && validPeopleSearch(query),
     ...readPolicy,
     queryFn: async ({ signal }): Promise<CommunityPerson[]> => {
+      const check = communityReadGuard(userId, signal);
       const { data, error } = await supabase
         .rpc("search_community_people", { _query: query })
         .abortSignal(signal);
+      check();
       if (error) throw error;
       return (data ?? []) as CommunityPerson[];
     },
@@ -56,9 +140,11 @@ export const communityProfileOptions = (userId: string | undefined, other: strin
     enabled: !!userId,
     ...readPolicy,
     queryFn: async ({ signal }): Promise<CommunityPerson | null> => {
+      const check = communityReadGuard(userId, signal);
       const { data, error } = await supabase
         .rpc("get_community_profile", { _user: other })
         .abortSignal(signal);
+      check();
       if (error) throw error;
       return (data?.[0] ?? null) as CommunityPerson | null;
     },
@@ -70,12 +156,14 @@ export const communityListOptions = (userId: string | undefined, kind: Community
     ...readPolicy,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }): Promise<CommunityPeoplePage> => {
+      const check = communityReadGuard(userId, signal);
       const { data, error } = await supabase
         .rpc("list_community_people", {
           _kind: kind,
           ...(pageParam ? { _after: pageParam } : {}),
         })
         .abortSignal(signal);
+      check();
       if (error) throw error;
       return data as unknown as CommunityPeoplePage;
     },

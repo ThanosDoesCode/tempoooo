@@ -11,12 +11,14 @@ import {
   communitySearchOptions,
   normalizePeopleSearch,
   refreshCommunity,
+  withCommunityLeaderboardChange,
   validPeopleSearch,
   type CommunityAction,
   type CommunityList,
   type CommunityPerson,
 } from "@/lib/community-query";
 import { MainPageHeader } from "./MainPageHeader";
+import { CommunityLeaderboard } from "./CommunityLeaderboard";
 import { HistoryBackLink } from "./HistoryBackLink";
 import { DataError } from "./ui-kit";
 import {
@@ -90,14 +92,17 @@ export function CommunityActions({
     const actor = user.id;
     if (action === "send") sendToken.current ??= crypto.randomUUID();
     try {
-      await changeCommunityRelationship(action, person, sendToken.current ?? undefined);
-      sendToken.current = null;
+      await withCommunityLeaderboardChange(client, actor, async (checkIdentity) => {
+        await changeCommunityRelationship(action, person, sendToken.current ?? undefined);
+        checkIdentity();
+        sendToken.current = null;
+        await refreshCommunity(client, actor);
+      });
       // The refreshed relationship owns “Request sent”: a reciprocal send or old retry
       // can legitimately resolve to an incoming request or a completed lifecycle instead.
       setMessage(
         action === "send" ? "" : action === "accept" ? "Friend request accepted" : "Updated",
       );
-      await refreshCommunity(client, actor);
     } catch {
       setError("Could not update this connection. Refresh or try again.");
     } finally {
@@ -492,6 +497,7 @@ export function CommunityPage({
               )
             ) : (
               <>
+                <CommunityLeaderboard />
                 <CommunityListSection kind="incoming" title="Friend requests" />
                 <CommunityListSection kind="friends" title="Friends" />
                 <CommunityListSection kind="outgoing" title="Sent requests" />

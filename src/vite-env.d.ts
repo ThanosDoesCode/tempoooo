@@ -1,4 +1,5 @@
 interface ImportMetaEnv {
+  readonly VITE_COMMUNITY_LEADERBOARD_ENABLED: string | undefined;
   readonly VITE_ONESIGNAL_APP_ID: string | undefined;
   readonly VITE_SUPABASE_URL: string | undefined;
   readonly VITE_SUPABASE_PUBLISHABLE_KEY: string | undefined;

@@ -46,6 +46,7 @@ function apiFixture() {
         useQuery: (x) => x,
       },
       "./network-errors": { readRetryDelay: () => 0, shouldRetryRead: () => false },
+      "./auth": { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
     },
     { Error },
   );
@@ -211,11 +212,13 @@ function actionsFixture(state = "none", props = {}) {
         refreshCommunity: async () => {
           calls.push(["refresh"]);
         },
+        withCommunityLeaderboardChange: async (_client, _user, change) => change(() => {}),
       },
       "./ui/alert-dialog": alerts,
       "./ui/drawer": drawers,
       "./ui/tabs": {},
       "./MainPageHeader": { MainPageHeader: "MainPageHeader" },
+      "./CommunityLeaderboard": { CommunityLeaderboard: () => null },
       "./HistoryBackLink": { HistoryBackLink: "HistoryBackLink" },
       "./ui-kit": { DataError: "DataError" },
     },
@@ -350,6 +353,7 @@ function markup(exportName, props = {}, options = {}) {
       useCommunityCount: () => ({}),
     },
     "./MainPageHeader": { MainPageHeader: ({ title }) => React.createElement("h1", {}, title) },
+    "./CommunityLeaderboard": { CommunityLeaderboard: () => null },
     "./HistoryBackLink": { HistoryBackLink: () => React.createElement("a", {}, "Community") },
     "./ui-kit": {
       DataError: ({ message }) => React.createElement("p", { role: "alert" }, message),

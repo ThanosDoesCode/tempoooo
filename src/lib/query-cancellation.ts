@@ -34,6 +34,7 @@ const USER_SCOPED_QUERY_ROOTS = new Set([
   "challenge-week-targets",
   "challenge-adjustments",
   "account-notifications",
+  "community",
   "streak",
   "streak-frozen",
   "streak-run-legs",
