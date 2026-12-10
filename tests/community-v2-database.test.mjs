@@ -90,6 +90,24 @@ async function workout(uid, { completed = true, hoursAgo = 2 } = {}) {
 }
 async function event(uid, options) {
   const session = await workout(uid, options);
+  // Trusted historical fixture only: Phase 3A requires start receipts. These are
+  // synthesized here for Phase 1 DTO/RLS tests; publication tests use real RPCs.
+  await db.query(
+    `INSERT INTO private.community_workout_lifecycles
+    (workout_session_id,owner_user_id,start_observed_at,completion_observed_at)
+    SELECT id,$2,started_at,completed_at FROM public.bulk_training_sessions WHERE id=$1`,
+    [session, uid],
+  );
+  await db.query(
+    `INSERT INTO private.community_workout_receipts
+    (workout_session_id,viewer_user_id,relationship_id,request_id)
+    SELECT l.workout_session_id,CASE WHEN r.requester_id=$2 THEN r.recipient_id ELSE r.requester_id END,r.id,r.request_id
+    FROM private.community_workout_lifecycles l JOIN public.community_relationships r
+      ON $2 IN (r.requester_id,r.recipient_id)
+    WHERE l.workout_session_id=$1 AND r.status='accepted' AND isfinite(r.responded_at)
+      AND r.responded_at<=l.start_observed_at AND NOT private.community_is_blocked(r.requester_id,r.recipient_id)`,
+    [session, uid],
+  );
   const id = (
     await db.query(
       "INSERT INTO private.community_activity_events(workout_session_id) VALUES($1) RETURNING id",
@@ -669,7 +687,7 @@ test("limits and cursors reject malformed input without opening broader reads", 
     await assert.rejects(feed(me, ...args), /Invalid feed/);
 });
 
-test("source deletion cascades events/flames, in-progress sources are hidden, and no client completion publication exists", async () => {
+test("source deletion cascades events/flames, in-progress sources are hidden, and unadmitted imported sources do not publish", async () => {
   const owner = await user();
   const active = await event(owner, { completed: false });
   assert.deepEqual(await detail(owner, active.id), []);
