@@ -1,4 +1,4 @@
-import type { PersonalRecord } from "./personal-records.ts";
+import type { RecordPerformance, SetEvidence, PersonalRecord } from "./personal-records.ts";
 import { EXERCISES, orderedExerciseDefs, type AppData, type SplitType } from "./types.ts";
 import type { UserTrainingPlan } from "./training-plans.ts";
 
@@ -55,13 +55,21 @@ export function resolveTrackedLifts(
   return [...new Set(override ?? defaults)].filter((name) => available.includes(name));
 }
 
-export type EstimatedMaxPoint = { date: string; value: number; load: number; reps: number };
+export type EstimatedMaxPoint = {
+  date: string;
+  value: number;
+  load: number;
+  reps: number;
+  evidence?: SetEvidence | undefined;
+};
 
 export type LiftEstimate = {
   record: PersonalRecord;
   /** Per-session estimated max, oldest first. Empty when no set has a logged load. */
   series: EstimatedMaxPoint[];
   current: number | null;
+  best: EstimatedMaxPoint | null;
+  supportingSet: EstimatedMaxPoint | null;
   /** The first estimate on/after the baseline date (plan start), else the earliest estimate. */
   baseline: number | null;
   baselineDate: string | null;
@@ -76,27 +84,62 @@ export type LiftEstimate = {
  */
 export const epleyEstimatedMax = (load: number, reps: number) => load * (1 + reps / 30);
 
-/**
- * Per-session estimated max for one lift, using the best (heaviest) qualifying set already chosen
- * per session by `deriveLegacyPersonalRecords`. Bodyweight-only sessions (no logged load) are
- * skipped rather than invented, so a lift with no external load reports `insufficient`.
- */
+/** Actual single rep, otherwise Epley within the explicitly supported range. */
+export function estimatedSetMax(load: number | null, reps: number): number | null {
+  if (
+    load == null ||
+    !Number.isFinite(load) ||
+    load <= 0 ||
+    !Number.isInteger(reps) ||
+    reps < 1 ||
+    reps > 10
+  )
+    return null;
+  return reps === 1 ? load : epleyEstimatedMax(load, reps);
+}
+export function estimatedMaxPoints(record: PersonalRecord): EstimatedMaxPoint[] {
+  if (record.isBodyweight || record.comparisonBasis?.includes("bodyweight")) return [];
+  return record.performances.flatMap((p: RecordPerformance) => {
+    const sets = p.sets ?? [{ ...p, workoutDate: p.date }];
+    return sets.flatMap((s) => {
+      const value = estimatedSetMax(s.load, s.reps);
+      return value == null
+        ? []
+        : [
+            {
+              date: s.workoutDate,
+              value,
+              load: s.load!,
+              reps: s.reps,
+              evidence: "setId" in s ? (s as SetEvidence) : undefined,
+            },
+          ];
+    });
+  });
+}
+/** Best eligible estimate per source session, not merely its heaviest set. */
 export function liftEstimate(record: PersonalRecord, baselineDate?: string | null): LiftEstimate {
-  const series: EstimatedMaxPoint[] = record.performances
-    .filter((performance) => performance.load != null && performance.load > 0)
-    .map((performance) => ({
-      date: performance.date,
-      load: performance.load as number,
-      reps: performance.reps,
-      value: epleyEstimatedMax(performance.load as number, performance.reps),
-    }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-
+  const sessions = new Map<string, EstimatedMaxPoint>();
+  for (const point of estimatedMaxPoints(record)) {
+    const key = point.evidence?.sessionId ?? point.date;
+    const old = sessions.get(key);
+    if (!old || point.value > old.value) sessions.set(key, point);
+  }
+  const series = [...sessions.values()].sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      (a.evidence?.completedAt ?? "").localeCompare(b.evidence?.completedAt ?? "") ||
+      (a.evidence?.sessionId ?? "").localeCompare(b.evidence?.sessionId ?? ""),
+  );
+  const best = [...series].sort((a, b) => b.value - a.value)[0] ?? null;
+  const supportingSet = series.at(-1) ?? null;
   if (series.length === 0) {
     return {
       record,
       series,
       current: null,
+      best,
+      supportingSet,
       baseline: null,
       baselineDate: null,
       changeKg: null,
@@ -118,6 +161,8 @@ export function liftEstimate(record: PersonalRecord, baselineDate?: string | nul
     record,
     series,
     current,
+    best,
+    supportingSet,
     baseline,
     baselineDate: basePoint.date,
     changeKg,

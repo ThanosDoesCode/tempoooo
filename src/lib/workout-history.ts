@@ -1,3 +1,4 @@
+import { progressRecordEvents } from "./strength-progress.ts";
 import { addDays, format, parseISO, startOfWeek } from "date-fns";
 import {
   completedSessionVolume,
@@ -9,9 +10,6 @@ import {
   deriveLegacyPersonalRecords,
   derivePublicPersonalRecords,
   mergePersonalRecords,
-  personalRecordImprovements,
-  personalRecordNameKey,
-  type PersonalRecord,
 } from "./personal-records.ts";
 import { workoutDuration, workoutMetrics } from "./training.ts";
 import { splitLabel, type AppData, type Workout } from "./types.ts";
@@ -89,81 +87,33 @@ export function workoutHistory(
       ) ||
       a.key.localeCompare(b.key),
   );
-  let summaries: PersonalRecord[] = [];
-  for (const row of rows) {
-    const current = row.session
-      ? derivePublicPersonalRecords([row.session])
-      : data && row.legacy
-        ? deriveLegacyPersonalRecords({ ...data, workouts: { [row.date]: row.legacy } })
-        : [];
-    const after = mergePersonalRecords(summaries, current);
-    const improvements = personalRecordImprovements(summaries, after).filter(
-      (i) => i.performance.date === (row.session?.completedAt ?? row.date),
-    );
-    row.records = improvements.length;
-    if (row.session) {
-      for (const change of improvements.filter((i) => i.kind !== "volume")) {
-        const e = row.session.exercises.find(
-          (e) => personalRecordNameKey(e.name) === personalRecordNameKey(change.record.name),
-        );
-        const s = e?.sets.find(
-          (s) =>
-            s.isComplete &&
-            s.setType !== "warmup" &&
-            (change.record.side === "left"
-              ? s.leftWeight ===
-                  (change.kind === "reps" ? change.performance.repLoad : change.performance.load) &&
-                s.leftReps ===
-                  (change.kind === "reps" ? change.performance.repCount : change.performance.reps)
-              : change.record.side === "right"
-                ? s.rightWeight ===
-                    (change.kind === "reps"
-                      ? change.performance.repLoad
-                      : change.performance.load) &&
-                  s.rightReps ===
-                    (change.kind === "reps" ? change.performance.repCount : change.performance.reps)
-                : s.bilateralWeight ===
-                    (change.kind === "reps"
-                      ? change.performance.repLoad
-                      : change.performance.load) &&
-                  s.bilateralReps ===
-                    (change.kind === "reps"
-                      ? change.performance.repCount
-                      : change.performance.reps)),
-        );
-        if (s && !row.recordSets.includes(s.id)) row.recordSets.push(s.id);
-      }
-    } else if (row.legacy) {
-      for (const change of improvements.filter((i) => i.kind !== "volume")) {
-        const entry = row.legacy.entries.find(
-          (e) => personalRecordNameKey(e.exercise) === personalRecordNameKey(change.record.name),
-        );
-        const index = entry?.reps.findIndex(
-          (reps) =>
-            reps ===
-            (change.kind === "reps" ? change.performance.repCount : change.performance.reps),
-        );
-        if (entry && index != null && index >= 0) {
-          const key = legacyRecordSetKey(row.date, entry.exercise, index);
-          if (!row.recordSets.includes(key)) row.recordSets.push(key);
-        }
-      }
+  const allRecords = mergePersonalRecords(
+    derivePublicPersonalRecords(sessions),
+    data ? deriveLegacyPersonalRecords(data) : [],
+  );
+  const events = progressRecordEvents(allRecords, { start: null, end: "9999-12-31" });
+  const bySession = new Map(rows.map((row) => [row.key, row]));
+  for (const event of events) {
+    const evidence = event.performance.evidence;
+    if (!evidence) continue;
+    const row = bySession.get(evidence.sessionId);
+    if (!row) continue;
+    row.records++;
+    if (event.kind === "volume") continue;
+    let key = evidence.setId;
+    if (row.legacy) {
+      const entryIndex = Number(evidence.exerciseOccurrenceId.split(":").at(-1));
+      const entry = row.legacy.entries[entryIndex];
+      if (!entry) continue;
+      key = legacyRecordSetKey(row.date, entry.exercise, evidence.setOrder - 1, entryIndex);
     }
-    // Only these real maxima are needed to compare the next workout. Retain the
-    // authoritative PR summaries, without recalculating every historical set
-    // for every row or growing a second copy of the full performance history.
-    summaries = after.map((record) => ({
-      ...record,
-      performances: [...new Set([record.bestWeight, record.bestReps, record.bestVolume])].filter(
-        (performance) => performance != null,
-      ),
-    }));
+    if (!row.recordSets.includes(key)) row.recordSets.push(key);
   }
   return rows.reverse();
 }
 
-export const legacyRecordSetKey = (date: string, exercise: string, index: number) =>
-  `legacy:${date}:${exercise}:${index}`;
+export const legacyRecordSetKey = (date: string, exercise: string, index: number, entryIndex = 0) =>
+  `legacy:${date}:${entryIndex}:${exercise}:${index}`;
 
 /** Strength counts actual retained logs, not a gym checkbox left after deletion. */
 export function recordedLegacyWorkouts(data: AppData | null) {

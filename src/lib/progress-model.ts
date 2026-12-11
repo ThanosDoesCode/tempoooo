@@ -1,3 +1,4 @@
+import { privateHistoryReadiness } from "./private-history-readiness.ts";
 import { parseISO, subDays } from "date-fns";
 import { useMemo } from "react";
 
@@ -154,32 +155,56 @@ export function useStrengthModel() {
   const data = useAppData();
   const { mode, publicId } = useProgressMode();
   const sessions = useCompletedBulkTrainingSessions(publicId, null, progressEndInstant());
-  // Reuse the hydrated complete sessions rather than fetching their dates again.
+  // store.state is published only after fetchBulkSnapshot fully succeeds; it has no placeholder.
+  const normalized = privateHistoryReadiness(sessions);
+  const ready = !!data && mode !== "none" && (mode !== "public" || normalized.ready);
+  const error = mode === "public" ? normalized.error : null;
+  const availability =
+    mode === "public" && !normalized.ready
+      ? normalized
+      : ready
+        ? {
+            ...normalized,
+            ready: true,
+            state: "ready" as const,
+            message: mode === "public" ? normalized.message : "",
+          }
+        : {
+            ready: false,
+            state: "not-ready" as const,
+            error: null,
+            message: "Loading complete private history…",
+          };
 
   const records = useMemo<PersonalRecord[]>(() => {
-    if (!data || mode === "none") return [];
+    if (!ready || !data) return [];
     return mode === "public"
       ? mergePersonalRecords(
           derivePublicPersonalRecords(sessions.data ?? []),
           deriveLegacyPersonalRecords(data),
         )
       : deriveLegacyPersonalRecords(data);
-  }, [mode, sessions.data, data]);
+  }, [mode, sessions.data, ready, data]);
 
   const workoutRecords = useMemo(
     () =>
-      collectCompletedWorkouts({
-        sessions: sessions.data ?? [],
-        legacyWorkouts: recordedLegacyWorkouts(data),
-      }),
-    [sessions.data, data],
+      ready
+        ? collectCompletedWorkouts({
+            sessions: sessions.data ?? [],
+            legacyWorkouts: recordedLegacyWorkouts(data),
+          })
+        : [],
+    [sessions.data, data, ready],
   );
 
   return {
     records,
     workoutRecords,
-    error: sessions.error,
+    error,
+    ready,
+    availability,
+    freshness: ready ? availability.message : "",
     refetch: sessions.refetch,
-    loading: mode === "public" ? sessions.isLoading : !data,
+    loading: !ready && !error,
   };
 }

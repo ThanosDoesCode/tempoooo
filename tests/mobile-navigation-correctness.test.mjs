@@ -107,6 +107,7 @@ test("main header keeps Notifications, actions and Profile in one row, without a
 });
 
 const domain = presentationComponent("src/lib/challenge.ts", {
+  "./auth": { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
   "@/integrations/supabase/client": { supabase: {} },
   "./challenge-activity-data": {},
   "./privileged-rpcs.functions": {},

@@ -326,8 +326,8 @@ export function WorkoutDetail({
               ) : null}
             </Card>
           ))
-        : row.legacy?.entries.map((entry) => (
-            <Card key={entry.exercise} className="p-4">
+        : row.legacy?.entries.map((entry, entryIndex) => (
+            <Card key={`${entry.exercise}:${entryIndex}`} className="p-4">
               <h2 className="text-sm font-semibold">{entry.exercise}</h2>
               <ol className="mt-2 space-y-1">
                 {entry.reps.flatMap((reps, index) =>
@@ -341,7 +341,7 @@ export function WorkoutDetail({
                             {entryLoadLabel(entry)} × {reps}
                           </span>
                           {row.recordSets.includes(
-                            legacyRecordSetKey(row.date, entry.exercise, index),
+                            legacyRecordSetKey(row.date, entry.exercise, index, entryIndex),
                           ) ? (
                             <span className="text-xs font-semibold text-primary">Record</span>
                           ) : null}

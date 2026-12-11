@@ -146,7 +146,10 @@ test("bodyweight and unilateral working performances keep their meaning and do n
   assert.equal(workingPerformanceLabel(left, left.performances[0]), "22 kg × 10 · left");
   const bw = record([p("2026-08-01", 0, 10), p("2026-09-01", 5, 10)], { isBodyweight: true });
   assert.equal(strengthProgress(bw, range).changeKg, null);
-  assert.equal(workingPerformanceLabel(bw, bw.performances[0]), "Bodyweight + 5 kg × 10");
+  assert.equal(
+    workingPerformanceLabel(bw, bw.performances[0]),
+    "5 kg recorded · bodyweight basis unverified × 10",
+  );
 });
 
 test("working analytics keep existing completed/warmup/incomplete exclusion", () => {
@@ -163,7 +166,19 @@ test("working analytics keep existing completed/warmup/incomplete exclusion", ()
   };
   const records = derivePublicPersonalRecords([
     { status: "in_progress", exercises: [exercise] },
-    { status: "completed", completedAt: "2026-09-01", exercises: [exercise] },
+    {
+      id: "history-session",
+      workoutDate: "2026-09-01",
+      status: "completed",
+      completedAt: "2026-09-01",
+      exercises: [
+        {
+          ...exercise,
+          id: "history-exercise",
+          sets: exercise.sets.map((s, i) => ({ ...s, id: `set-${i}`, order: i + 1 })),
+        },
+      ],
+    },
   ]);
   assert.equal(records[0].bestWeight.load, 24);
   assert.equal(strengthProgress(records[0], range).sessions, 1);
@@ -191,11 +206,11 @@ test("records replay existing PR comparisons before range filtering, newest firs
     p("2026-10-01", 28, 10),
   ]);
   const events = progressRecordEvents([r], range);
-  assert.equal(events.length, 6); // three real record categories, on each of two improved sessions
+  assert.equal(events.length, 6); // weight, compatible volume and estimate; first evidence is only a baseline
   assert.ok(events.every((event) => event.performance.load >= 26));
   assert.equal(events[0].performance.date, "2026-10-01");
   assert.equal(new Set(events.map((event) => event.id)).size, events.length);
-  assert.equal(progressRecordEvents([r], { start: null, end: range.end }).length, 9);
+  assert.equal(progressRecordEvents([r], { start: null, end: range.end }).length, 6);
   assert.equal(progressRecordEvents([r], { start: "2026-10-02", end: range.end }).length, 0);
 });
 
@@ -398,9 +413,9 @@ test("Progress timestamp windows include the full local day behind UTC without s
   }
 });
 
-test("separate record improvements with identical timestamps retain distinct list identities", () => {
+test("name-only performances with identical timestamps do not invent session ordering", () => {
   const r = record([p("2026-09-01T10:00:00Z", 24, 10), p("2026-09-01T10:00:00Z", 26, 10)]);
   const events = progressRecordEvents([r], range);
-  assert.equal(events.filter((event) => event.kind === "weight").length, 2);
+  assert.equal(events.filter((event) => event.kind === "weight").length, 0);
   assert.equal(new Set(events.map((event) => event.id)).size, events.length);
 });

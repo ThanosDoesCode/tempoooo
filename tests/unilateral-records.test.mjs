@@ -391,10 +391,11 @@ test("period PR events stay complete and chronological inside one exercise card"
   const html = markup(prsPath, values, { search: { period: "all" } });
   assert.equal((html.match(/data-key="press"/g) ?? []).length, 1);
   assert.equal(
-    (html.match(/Weight PR|Rep PR|Volume PR/g) ?? []).length,
+    (html.match(/Weight PR|Rep PR|Volume PR|Estimated 1RM improvement/g) ?? []).length,
     progressRecordEvents(values, range).length,
   );
-  assert.ok(html.indexOf("9 Sep 2026") < html.indexOf("2 Sep 2026"));
+  assert.ok(html.includes("9 Sep 2026"));
+  assert.ok(!html.includes("2 Sep 2026")); // first performance is a baseline
 });
 test("lift detail resolves canonical ID, shows both side histories and no duplicate previous comparison", () => {
   const first = session("2026-09-02", 18, 16),
@@ -442,14 +443,14 @@ test("best PR summary and latest working snapshot remain distinct, with no fabri
   assert.equal(latest.rows[1].performance.load, 16);
 });
 
-test("period PR grouping retains old name-only events beside normalized side events", () => {
+test("period PR grouping does not fabricate baseline events for old name-only or side history", () => {
   const values = records(session("2026-09-02"));
   const legacy = { ...values[0], key: `legacy:${name}:bilateral`, exerciseId: null, side: null };
   const mixed = [...values, legacy];
   const html = markup(prsPath, mixed, { search: { period: "all" } });
-  assert.equal((html.match(/data-key="press"/g) ?? []).length, 1);
+  assert.equal((html.match(/data-key="press"/g) ?? []).length, 0);
   assert.equal(
-    (html.match(/Weight PR|Rep PR|Volume PR/g) ?? []).length,
+    (html.match(/Weight PR|Rep PR|Volume PR|Estimated 1RM improvement/g) ?? []).length,
     progressRecordEvents(mixed, range).length,
   );
 });
@@ -477,4 +478,21 @@ test("secondary estimated-max change is retained per side and for bilateral lift
     markup(strengthPath, [bilateral], { keys: ["bench"] }),
     /Estimated 1RM.*25.3 kg · \+11%/,
   );
+});
+
+test("Personal Records list counts same-day source sessions without duplicating unilateral occurrences", () => {
+  const a = session("2026-09-02");
+  a.id = "a";
+  a.exercises.push({
+    ...a.exercises[0],
+    id: "a:repeat",
+    sets: [{ ...a.exercises[0].sets[0], id: "a:repeat:set" }],
+  });
+  const b = session("2026-09-02");
+  b.id = "b";
+  b.exercises[0].id = "b:exercise";
+  b.exercises[0].sets[0].id = "b:set";
+  const html = markup(prsPath, records(a, b));
+  assert.match(html, /2 completed performances/);
+  assert.doesNotMatch(html, /1 completed performances|4 completed performances/);
 });

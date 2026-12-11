@@ -1,3 +1,6 @@
+import * as personalRecordHelpers from "../src/lib/personal-records.ts";
+import * as historyReadiness from "../src/lib/private-history-readiness.ts";
+import * as enduranceRecords from "../src/lib/endurance-records.ts";
 import * as exerciseRecordHelpers from "../src/lib/exercise-records.ts";
 import * as progressCore from "../src/lib/progress-model-core.ts";
 import { test } from "node:test";
@@ -57,11 +60,11 @@ test("liftEstimate uses the best set per session, a plan-start baseline, and ski
     ],
   };
   const estimate = liftEstimate(record, "2026-09-01");
-  assert.equal(estimate.series.length, 3);
+  assert.equal(estimate.series.length, 2); // 12 reps is outside the approved estimate range.
   assert.ok(Math.abs(estimate.current - epleyEstimatedMax(26, 10)) < 1e-9);
   // Baseline is the first session on/after plan start, never today's target.
-  assert.equal(estimate.baselineDate, "2026-09-01");
-  assert.equal(estimate.trend, "up");
+  assert.equal(estimate.baselineDate, "2026-10-01");
+  assert.equal(estimate.trend, "flat");
 
   const bodyweightOnly = liftEstimate({
     name: "Pull-Ups",
@@ -517,8 +520,8 @@ test("overlapping page boundaries never double-count an activity", async () => {
 
 test("the Endurance query pages the shared fetch within the selected range", async () => {
   const challenge = await read("src/lib/challenge.ts");
-  assert.match(challenge, /collectActivityPages\(\(cursor\) =>/);
-  assert.match(challenge, /fetchActivityPage\(challengeId, cursor, range, pageSize\)/);
+  assert.match(challenge, /collectActivityPages\(async \(cursor\) =>/);
+  assert.match(challenge, /fetchActivityPage\(challengeId, cursor, range, pageSize,\s*signal\)/);
   assert.match(challenge, /pageSize = ACTIVITY_PAGE_SIZE/); // sensible fixed page size, range-bounded
 });
 
@@ -620,7 +623,14 @@ test("weightTrend builds a chronological trailing window ending today (not the f
 async function progressFixture(options = {}) {
   const require = createRequire(import.meta.url);
   const mode = options.mode ?? "public";
-  const q = (data) => ({ data, isLoading: false, error: null });
+  const q = (data) => ({
+    data,
+    status: "success",
+    fetchStatus: "idle",
+    dataUpdatedAt: 1,
+    isLoading: false,
+    error: null,
+  });
   const weight = options.weight ?? {
     latestKg: null,
     hasData: false,
@@ -713,6 +723,9 @@ async function progressFixture(options = {}) {
     "@/lib/types": types,
     "@/lib/goal-metrics": require("../src/lib/goal-metrics.ts"),
     "@/lib/progress-sections": { availableProgressSections },
+    "@/lib/personal-records": personalRecordHelpers,
+    "@/lib/private-history-readiness": historyReadiness,
+    "@/lib/endurance-records": enduranceRecords,
     "@/lib/endurance-progress": {
       enduranceSummary,
       paceTrend,

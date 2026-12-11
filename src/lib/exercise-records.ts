@@ -1,13 +1,18 @@
-import { personalRecordNameKey, type PersonalRecord } from "./personal-records.ts";
+import {
+  personalRecordNameKey,
+  recordBasisLabel,
+  type PersonalRecord,
+} from "./personal-records.ts";
 import type { UserTrainingPlan } from "./training-plans.ts";
 import { strengthProgress, workingPerformanceLabel } from "./strength-progress.ts";
-import { epleyEstimatedMax } from "./strength-estimates.ts";
+import { liftEstimate } from "./strength-estimates.ts";
 import type { ProgressRange } from "./progress-period.ts";
 
 /** Exercise identity is independent of side. Side-specific records/calculations stay intact. */
 export type ExerciseRecord = { key: string; name: string; records: PersonalRecord[] };
 export type TrackedExercise = { key: string; name: string; aliases: string[] };
-export const exerciseRecordKey = (record: PersonalRecord) => record.exerciseId ?? record.name;
+export const exerciseRecordKey = (record: PersonalRecord) =>
+  record.exerciseId ?? record.identity ?? record.name;
 export function groupExerciseRecords(records: PersonalRecord[]): ExerciseRecord[] {
   const grouped = new Map<string, ExerciseRecord>();
   // ID-bearing records first; old JSON can join the one unambiguous exercise
@@ -17,9 +22,16 @@ export function groupExerciseRecords(records: PersonalRecord[]): ExerciseRecord[
     ...records.filter((r) => !r.exerciseId),
   ]) {
     let key = exerciseRecordKey(record);
-    if (!record.exerciseId && !grouped.has(key)) {
+    if (
+      !record.exerciseId &&
+      !record.identity &&
+      personalRecordNameKey(record.name) &&
+      !grouped.has(key)
+    ) {
       const matching = [...grouped.values()].filter(
-        (group) => personalRecordNameKey(group.name) === personalRecordNameKey(record.name),
+        (group) =>
+          !group.records.some((r) => r.identity) &&
+          personalRecordNameKey(group.name) === personalRecordNameKey(record.name),
       );
       if (matching.length === 1) key = matching[0]!.key;
     }
@@ -34,11 +46,16 @@ export function resolveExerciseRecord(
   groups: ExerciseRecord[],
   value: string,
 ): ExerciseRecord | undefined {
-  const exact = groups.find(
+  const exact = groups.filter(
     (group) => group.key === value || group.records.some((record) => record.key === value),
   );
-  if (exact) return exact;
-  const named = groups.filter((group) => group.name === value);
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+  const compatible = groups.filter((group) =>
+    group.records.some((record) => record.key?.startsWith(`${value}:`)),
+  );
+  if (compatible.length) return compatible.length === 1 ? compatible[0] : undefined;
+  const name = personalRecordNameKey(value);
+  const named = name ? groups.filter((group) => personalRecordNameKey(group.name) === name) : [];
   return named.length === 1 ? named[0] : undefined;
 }
 
@@ -148,13 +165,12 @@ export function exerciseRecordPresentation(
               ? "No comparable previous session yet"
               : null;
       const estimate =
-        kind === "best"
-          ? performance?.load != null && performance.load > 0
-            ? epleyEstimatedMax(performance.load, performance.reps)
-            : null
-          : progress.estimate.current;
+        kind === "best" ? (liftEstimate(record).best?.value ?? null) : progress.estimate.current;
       return {
         record,
+        basisLabel: recordBasisLabel(record),
+        estimateSupport:
+          kind === "best" ? liftEstimate(record).best : progress.estimate.supportingSet,
         label,
         performance,
         value: workingPerformanceLabel({ ...record, side: null }, performance),
@@ -167,7 +183,7 @@ export function exerciseRecordPresentation(
   const left = rows.find((row) => row.record.side === "left");
   const right = rows.find((row) => row.record.side === "right");
   const unilateral = !!left || !!right;
-  const onlySides = unilateral && rows.every((row) => row.record.side != null);
+  const onlySides = unilateral && rows.length === 2 && rows.every((row) => row.record.side != null);
   const equal =
     onlySides &&
     left?.performance &&
@@ -175,13 +191,17 @@ export function exerciseRecordPresentation(
     left.performance.load === right.performance.load &&
     left.performance.reps === right.performance.reps &&
     left.record.isBodyweight === right.record.isBodyweight &&
-    (kind === "best" || left.performance.date === right.performance.date);
+    left.performance.date === right.performance.date &&
+    left.performance.evidence?.sessionId === right.performance.evidence?.sessionId &&
+    left.record.comparisonBasis === right.record.comparisonBasis;
   const commonComparison =
     onlySides && left?.comparison && left.comparison === right?.comparison ? left.comparison : null;
   const equalEstimate =
-    onlySides &&
+    equal &&
     left?.estimate != null &&
     left.estimate === right?.estimate &&
+    left.estimateSupport?.date === right?.estimateSupport?.date &&
+    left.estimateSupport?.evidence?.sessionId === right?.estimateSupport?.evidence?.sessionId &&
     left.estimateChange === right.estimateChange;
   return {
     rows,
@@ -195,4 +215,15 @@ export function exerciseRecordPresentation(
     commonEstimate: equalEstimate ? left.estimate : null,
     commonEstimateChange: equalEstimate ? left.estimateChange : null,
   };
+}
+
+/** Count recorded source sessions, not calendar days, sides or exercise occurrences. */
+export function exerciseRecordSessionCount(group: ExerciseRecord) {
+  return new Set(
+    group.records.flatMap((record) =>
+      record.performances.map((p) =>
+        p.evidence ? `${p.evidence.sourceKind}:${p.evidence.sessionId}` : `legacy-date:${p.date}`,
+      ),
+    ),
+  ).size;
 }

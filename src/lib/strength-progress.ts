@@ -1,6 +1,8 @@
 import {
   mergePersonalRecords,
   personalRecordImprovements,
+  performanceOrder,
+  recordComparisonBaseline,
   type PersonalRecord,
   type RecordPerformance,
 } from "./personal-records.ts";
@@ -11,14 +13,19 @@ import { inProgressRange, type ProgressRange } from "./progress-period.ts";
 export function strengthProgress(record: PersonalRecord, range: ProgressRange) {
   const performances = record.performances
     .filter((p) => inProgressRange(p.date, range))
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort(performanceOrder);
   const latest = performances.at(-1) ?? null;
   // The existing reader separates unilateral sides and gives one working performance per session.
   // Require identical reps and known external loads. Never present bodyweight changes as lifted kg.
   const baseline =
     latest && !record.isBodyweight && latest.load != null
       ? (performances.find(
-          (p) => p.reps === latest.reps && p.load != null && p.date !== latest.date,
+          (p) =>
+            p.reps === latest.reps &&
+            p.load != null &&
+            (p.evidence && latest.evidence
+              ? p.evidence.sessionId !== latest.evidence.sessionId
+              : p.date !== latest.date),
         ) ?? null)
       : null;
   const changeKg = baseline && latest ? latest.load! - baseline.load! : null;
@@ -26,19 +33,19 @@ export function strengthProgress(record: PersonalRecord, range: ProgressRange) {
     latest,
     baseline,
     changeKg,
-    sessions: new Set(performances.map((p) => p.date)).size,
+    sessions: new Set(performances.map((p) => p.evidence?.sessionId ?? p.date)).size,
     estimate: liftEstimate({ ...record, performances }),
     improved: changeKg != null && changeKg > 0,
   };
 }
 export function workingPerformanceLabel(record: PersonalRecord, p: RecordPerformance | null) {
   if (!p) return "No data yet";
-  const load = p.load?.toLocaleString("en-GB", { maximumFractionDigits: 1 });
+  const load = p.load?.toLocaleString("en-GB", { maximumFractionDigits: 2 });
   const value = record.isBodyweight
-    ? record.key.startsWith("legacy:") && p.load != null
+    ? record.comparisonBasis === "legacy-effective-bodyweight" && p.load != null
       ? `${load} kg effective load`
       : p.load
-        ? `Bodyweight + ${load} kg`
+        ? `${load} kg recorded · bodyweight basis unverified`
         : "Bodyweight"
     : load != null
       ? `${load} kg`
@@ -55,30 +62,23 @@ export function progressRecordEvents(
 ): ProgressRecordEvent[] {
   return records
     .flatMap((record) => {
-      let previous: PersonalRecord[] = [
-        { ...record, performances: [], bestWeight: null, bestReps: null, bestVolume: null },
-      ];
+      let previous: PersonalRecord[] = [];
       const events: ProgressRecordEvent[] = [];
-      const byDate = [...record.performances].sort((a, b) => a.date.localeCompare(b.date));
-      for (const [index, performance] of byDate.entries()) {
-        const next = mergePersonalRecords(previous, [{ ...record, performances: [performance] }]);
+      const batches = new Map<string, RecordPerformance[]>();
+      for (const p of [...record.performances].sort(performanceOrder)) {
+        const key = p.evidence?.sessionId ?? p.date;
+        batches.set(key, [...(batches.get(key) ?? []), p]);
+      }
+      for (const [session, performances] of batches) {
+        const next = mergePersonalRecords(previous, [{ ...record, performances }]);
         for (const event of personalRecordImprovements(previous, next)) {
           if (inProgressRange(event.performance.date, range))
             events.push({
               ...event,
-              id: `${record.key}:${event.kind}:${event.performance.date}:${index}`,
+              id: `${record.key}:${session}:${event.kind}:${event.performance.load}:${event.performance.evidence?.setId ?? "adapter"}`,
             });
         }
-        previous = next.map((summary) => ({
-          ...summary,
-          performances: [
-            ...new Set(
-              [summary.bestWeight, summary.bestReps, summary.bestVolume].filter(
-                (p): p is RecordPerformance => p != null,
-              ),
-            ),
-          ],
-        }));
+        previous = next.map(recordComparisonBaseline);
       }
       return events;
     })

@@ -1,3 +1,4 @@
+import { assertCurrentAuthIdentity, captureAuthIdentity, useAuth } from "./auth";
 import { addDays, format, parseISO } from "date-fns";
 import { queryOptions, useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -402,6 +403,7 @@ export async function fetchActivityPage(
   cursor: ActivityCursor | null = null,
   range?: ActivityDateRange,
   pageSize = ACTIVITY_PAGE_SIZE,
+  signal?: AbortSignal,
 ) {
   let query = supabase
     .from("challenge_activities")
@@ -413,7 +415,7 @@ export async function fetchActivityPage(
     .limit(pageSize + 1);
   if (range) query = query.gte("activity_date", range.start).lte("activity_date", range.end);
   if (cursor) query = query.or(activityCursorFilter(cursor));
-  const { data, error } = await query;
+  const { data, error } = await (signal ? query.abortSignal(signal) : query);
   if (error) throw error;
   return activityPage((data ?? []) as unknown as Activity[], pageSize);
 }
@@ -473,32 +475,72 @@ export function useActivities(challengeId: string | undefined, range?: ActivityD
 /**
  * Every activity inside a date range, for period-scoped endurance analytics (longest run, pace and
  * speed trends over the selected Progress period). Pages the shared cursor fetch to exhaustion
- * within the range — so it is complete, not capped at one page — while still bounded to the period
- * (never the whole history). Reuses the shared fetch/qualification fields and dedupe; it never
+ * within the requested Challenge/range — so it is complete, not capped at one page.
+ * Endurance may request the full current Challenge for private records. Reuses the shared fetch/qualification fields and dedupe; it never
  * re-derives qualification or conversion.
  */
 export async function fetchActivitiesInRange(
   challengeId: string,
   range: ActivityDateRange,
   pageSize = ACTIVITY_PAGE_SIZE,
+  signal?: AbortSignal,
+  check = () => {},
 ) {
-  return collectActivityPages((cursor) => fetchActivityPage(challengeId, cursor, range, pageSize));
+  const cursors = new Set<string>();
+  return collectActivityPages(async (cursor) => {
+    check();
+    const page = await fetchActivityPage(challengeId, cursor, range, pageSize, signal);
+    check();
+    // Endurance needs exhaustive evidence, including when a transport cap removes the lookahead.
+    // The shared recent feed retains its existing page contract; this reader drains to empty.
+    const last = page.rows.at(-1);
+    const next = last
+      ? { activity_date: last.activity_date, created_at: last.created_at, id: last.id }
+      : null;
+    if (next) {
+      const token = JSON.stringify(next);
+      if (cursors.has(token)) throw new Error("Endurance history cursor did not advance");
+      cursors.add(token);
+    }
+    return { ...page, next };
+  });
 }
 
-export const enduranceActivitiesQueryOptions = (challengeId: string, range: ActivityDateRange) =>
-  queryOptions({
-    queryKey: ["challenge-activities", challengeId, "endurance", range.start, range.end],
+export const enduranceActivitiesQueryOptions = (
+  challengeId: string,
+  range: ActivityDateRange,
+  userId?: string,
+) => {
+  const revision = captureAuthIdentity();
+  return queryOptions({
+    queryKey: [
+      "challenge-activities",
+      challengeId,
+      "endurance",
+      range.start,
+      range.end,
+      userId ?? null,
+    ],
     staleTime: 60_000,
-    queryFn: () => fetchActivitiesInRange(challengeId, range),
+    queryFn: (context?: { signal?: AbortSignal }) =>
+      fetchActivitiesInRange(challengeId, range, ACTIVITY_PAGE_SIZE, context?.signal, () =>
+        assertCurrentAuthIdentity(revision, context?.signal, userId),
+      ),
   });
+};
 
 export function useEnduranceActivities(
   challengeId: string | undefined,
   range: ActivityDateRange | null,
 ) {
+  const { user } = useAuth();
   return useQuery({
-    ...enduranceActivitiesQueryOptions(challengeId ?? "", range ?? { start: "", end: "" }),
-    enabled: !!challengeId && !!range,
+    ...enduranceActivitiesQueryOptions(
+      challengeId ?? "",
+      range ?? { start: "", end: "" },
+      user?.id,
+    ),
+    enabled: !!challengeId && !!range && !!user,
   });
 }
 

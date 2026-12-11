@@ -1,3 +1,4 @@
+import { liftEstimate } from "@/lib/strength-estimates";
 import { createFileRoute } from "@tanstack/react-router";
 import { format, parseISO } from "date-fns";
 import { useMemo } from "react";
@@ -14,8 +15,8 @@ import {
 import { AppShell, PageHeader } from "@/components/AppShell";
 import { ExerciseRecordSummary } from "@/components/ExerciseRecordSummary";
 import { groupExerciseRecords, resolveExerciseRecord } from "@/lib/exercise-records";
-import type { PersonalRecord } from "@/lib/personal-records";
-import { Card } from "@/components/ui-kit";
+import { recordSets, recordBasisLabel, type PersonalRecord } from "@/lib/personal-records";
+import { Card, DataError } from "@/components/ui-kit";
 import { PeriodPicker } from "@/components/ProgressChrome";
 import { ProgressChartTooltip } from "@/components/ProgressChartTooltip";
 import { progressRange, inProgressRange, type ProgressPeriod } from "@/lib/progress-period";
@@ -35,7 +36,7 @@ function LiftDetailPage() {
   const { lift } = Route.useParams();
   const data = useAppData();
   const [period, setPeriod] = useProgressPeriod();
-  const { records } = useStrengthModel();
+  const { records, loading, error, refetch, availability, freshness } = useStrengthModel();
   const group = resolveExerciseRecord(groupExerciseRecords(records), lift);
   return (
     <AppShell>
@@ -49,10 +50,19 @@ function LiftDetailPage() {
       <div className="mb-3 flex justify-end">
         <PeriodPicker period={period} onChange={setPeriod} />
       </div>
-      {data ? (
+      {freshness ? (
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
+          {freshness}
+        </p>
+      ) : null}
+      {error ? (
+        <DataError message="Could not load complete lift history." onRetry={() => void refetch()} />
+      ) : data && !loading ? (
         <LiftBody data={data} name={lift} period={period} />
       ) : (
-        <div className="h-48 animate-pulse rounded-[20px] bg-card" aria-label="Loading lift" />
+        <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+          {availability?.message ?? "Loading complete history…"}
+        </p>
       )}
     </AppShell>
   );
@@ -118,10 +128,12 @@ function LiftRecordBody({
   }
 
   const chart = estimate.series.map((point) => ({ date: point.date, value: point.value }));
-  const bestSets = record.performances
+  const bestSets = recordSets(record)
     .filter((performance) => inProgressRange(performance.date, progressRange(period)))
+    .sort((a, b) => (b.load ?? -1) - (a.load ?? -1) || b.reps - a.reps)
     .slice(0, 3);
-  const recordDate = record.bestWeight?.date ?? null;
+  const recordSet = record.bestWeight?.evidence?.setId;
+  const bestHistorical = liftEstimate(record).best;
 
   return (
     <div className="space-y-3">
@@ -180,11 +192,27 @@ function LiftRecordBody({
         </div>
       </Card>
 
-      <p className="mx-1 text-[13px] font-medium text-muted-foreground">Best sets</p>
+      <p className="mx-1 text-xs text-muted-foreground">{recordBasisLabel(record)}</p>
+      {bestHistorical ? (
+        <p className="mx-1 text-sm">
+          Best historical estimated 1RM: {fmt(bestHistorical.value, 1)} kg · {bestHistorical.load}{" "}
+          kg × {bestHistorical.reps}
+        </p>
+      ) : null}
+      {estimate.supportingSet ? (
+        <p className="mx-1 text-xs text-muted-foreground">
+          Latest estimate supported by {estimate.supportingSet.load} kg ×{" "}
+          {estimate.supportingSet.reps}. Single reps use recorded load; 2–10 reps use Epley.
+        </p>
+      ) : null}
+      <p className="mx-1 text-[13px] font-medium text-muted-foreground">Best recorded sets</p>
       <div className="num rounded-[20px] bg-card px-4">
         {bestSets.map((performance) => (
           <div
-            key={performance.date}
+            key={
+              performance.evidence?.setId ??
+              `${performance.date}:${performance.load}:${performance.reps}`
+            }
             className="flex min-h-[52px] min-w-0 flex-wrap items-center gap-3 border-t border-border text-[15px] first:border-t-0"
           >
             <span className="min-w-0 flex-1 break-words">
@@ -194,7 +222,9 @@ function LiftRecordBody({
               {format(parseISO(performance.date), "EEE d MMM")}
             </span>
             <span className="w-14 text-right text-[12px] font-semibold text-primary">
-              {performance.date === recordDate ? "Record" : ""}
+              {performance.evidence?.setId != null && performance.evidence.setId === recordSet
+                ? "Record"
+                : ""}
             </span>
           </div>
         ))}

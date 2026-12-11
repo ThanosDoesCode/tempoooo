@@ -249,6 +249,7 @@ async function setOrderApi(f) {
     },
   };
   return presentationComponent("src/lib/bulk-training-sessions.ts", {
+    "./auth": { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
     "@tanstack/react-query": { queryOptions: (options) => options, useQuery() {} },
     "@/integrations/supabase/client": { supabase },
     "./network-errors": { readRetryDelay: () => 0, shouldRetryRead: () => false },

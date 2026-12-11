@@ -620,7 +620,7 @@ test("incremental history records match the authoritative PR summaries over mixe
       deriveLegacyPersonalRecords({ ...data, workouts: legacy }),
     );
     const expected = personalRecordImprovements(before, after).filter(
-      (i) => i.performance.date === (row.session?.completedAt ?? row.date),
+      (i) => i.performance.date === row.date,
     );
     assert.equal(row.records, expected.length, row.key);
     before = after;
@@ -692,6 +692,11 @@ test("time editor preserves overnight calendar offsets when changing workout dat
 test("preserved legacy detail shows actual record sets, exercise-level RPE and all saved note tags", () => {
   const data = {
     workouts: {
+      "2026-09-21": {
+        date: "2026-09-21",
+        type: "Chest & Back",
+        entries: [{ exercise: "Press", weight: 18, reps: [8] }],
+      },
       "2026-09-28": {
         date: "2026-09-28",
         type: "Chest & Back",

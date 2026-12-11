@@ -1,3 +1,4 @@
+import { privateHistoryReadiness } from "@/lib/private-history-readiness";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
@@ -65,7 +66,12 @@ function TrainingHistoryPage() {
   const [error, setError] = useState<string | null>(null);
   const [fixing, setFixing] = useState<HistoryWorkout | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
-  const rows = useMemo(() => workoutHistory(sessions.data ?? [], data), [sessions.data, data]);
+  const history = privateHistoryReadiness(sessions);
+  const ready = history.ready && !!data && mode !== "none";
+  const rows = useMemo(
+    () => (ready ? workoutHistory(sessions.data!, data) : []),
+    [sessions.data, data, ready],
+  );
   const selected = rows.find(
     (row) =>
       (!!search.session && row.session?.id === search.session) ||
@@ -128,16 +134,20 @@ function TrainingHistoryPage() {
         />
       )}
       {!hasSelection ? <PageHeader title="Workout history" /> : null}
-      {mode === "none" || !data || sessions.isLoading ? (
-        <div
-          className="h-48 motion-safe:animate-pulse rounded-[20px] bg-card"
-          aria-label="Loading workout history"
-        />
-      ) : sessions.error ? (
+      {ready && history.message ? (
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
+          {history.message}
+        </p>
+      ) : null}
+      {history.error ? (
         <DataError
-          message={userFacingError(sessions.error, "load your training history")}
+          message={userFacingError(history.error, "load your training history")}
           onRetry={() => void sessions.refetch()}
         />
+      ) : !ready ? (
+        <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+          {history.message || "Loading complete private history…"}
+        </p>
       ) : hasSelection ? (
         selected ? (
           <WorkoutDetail
@@ -171,7 +181,7 @@ function TrainingHistoryPage() {
             legacyEditor={
               selected.legacy ? (
                 <TrainingSession
-                  data={data}
+                  data={data!}
                   date={selected.date}
                   cacheKey={`tempo:history-edit:${bulkId}:${selected.date}`}
                   onSave={async (workout) => {
@@ -201,9 +211,9 @@ function TrainingHistoryPage() {
             rows={rows}
             today={iso(new Date())}
             expected={resolveWeeklyWorkoutTarget({
-              weeklyWorkoutGoal: data.targets.weeklyWorkoutGoal ?? null,
+              weeklyWorkoutGoal: data!.targets.weeklyWorkoutGoal ?? null,
               activePlanDaysPerWeek: plan.data?.trainingDaysPerWeek ?? null,
-              targetDaysPerWeek: data.targets.trainingDaysPerWeek ?? null,
+              targetDaysPerWeek: data!.targets.trainingDaysPerWeek ?? null,
             })}
             planName={plan.data?.name}
             planId={plan.data?.id}

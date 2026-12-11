@@ -1,8 +1,16 @@
+import * as queryCore from "@tanstack/react-query";
+import * as network from "../src/lib/network-errors.ts";
+import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { presentationComponent } from "./presentation-component-fixture.mjs";
 
-function fixture({ failSets = false, apiCap = 1000 } = {}) {
+function fixture({
+  failSets = false,
+  apiCap = 1000,
+  auth = { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
+  beforeRead = () => {},
+} = {}) {
   const tables = {
     bulk_training_sessions: [],
     bulk_training_session_exercises: [],
@@ -66,6 +74,9 @@ function fixture({ failSets = false, apiCap = 1000 } = {}) {
         ascending = true,
         order = "id";
       const query = {
+        abortSignal() {
+          return query;
+        },
         select() {
           return query;
         },
@@ -109,17 +120,20 @@ function fixture({ failSets = false, apiCap = 1000 } = {}) {
             .filter((row) => filters.every((filter) => filter(row)))
             .sort((a, b) => (ascending ? 1 : -1) * String(a[order]).localeCompare(String(b[order])))
             .slice(0, Math.min(limit, apiCap));
-          return Promise.resolve(
-            failSets && table === "bulk_training_session_sets"
-              ? { data: null, error: new Error("Snapshot read failed") }
-              : { data: rows, error: null },
-          ).then(resolve, reject);
+          return Promise.resolve(beforeRead(table))
+            .then(() =>
+              failSets && table === "bulk_training_session_sets"
+                ? { data: null, error: new Error("Snapshot read failed") }
+                : { data: rows, error: null },
+            )
+            .then(resolve, reject);
         },
       };
       return query;
     },
   };
   const api = presentationComponent("src/lib/bulk-training-sessions.ts", {
+    "./auth": auth,
     "@tanstack/react-query": { queryOptions: (options) => options, useQuery() {} },
     "@/integrations/supabase/client": { supabase },
     "./network-errors": { readRetryDelay: () => 0, shouldRetryRead: () => false },
@@ -197,4 +211,112 @@ test("All-time workout snapshots exhaust short server-capped pages with no fabri
   assert.ok(
     calls.filter((call) => call.table === "bulk_training_sessions" && call.limit).length >= 4,
   );
+});
+
+function actualAuth() {
+  return presentationComponent("src/lib/auth.ts", {
+    react: {},
+    "@tanstack/react-query": queryCore,
+    "@/integrations/supabase/client": { supabase: {} },
+    "@/lib/browser-data": {},
+    "@/lib/network-errors": network,
+    "./in-app-back": { observeNavigationIdentity() {} },
+  });
+}
+for (const next of ["account-b", null])
+  test(`late complete-history transport fails closed after ${next ?? "logout"}`, async (t) => {
+    const auth = actualAuth();
+    auth.observeAuthIdentity("account-a");
+    let release,
+      started = false;
+    const held = new Promise((resolve) => (release = resolve));
+    const { api } = fixture({
+      auth,
+      beforeRead: () => {
+        started = true;
+        return held;
+      },
+    });
+    const client = new queryCore.QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    t.after(() => client.clear());
+    const options = api.completedBulkTrainingSessionsQueryOptions(
+      "owner",
+      null,
+      "2999-12-31",
+      "account-a",
+    );
+    const request = client.fetchQuery(options);
+    const settled = request.catch((error) => error);
+    while (!started) await setImmediate();
+    auth.observeAuthIdentity(next);
+    release();
+    assert.ok(queryCore.isCancelledError(await settled));
+    assert.equal(client.getQueryData(options.queryKey), undefined);
+  });
+test("active old observer cannot refetch history under a switched account; same-account token refresh remains valid", async (t) => {
+  const auth = actualAuth();
+  auth.observeAuthIdentity("account-a");
+  const { api } = fixture({ auth });
+  const client = new queryCore.QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  t.after(() => client.clear());
+  const options = api.completedBulkTrainingSessionsQueryOptions(
+    "owner",
+    null,
+    "2999-12-31",
+    "account-a",
+  );
+  const observer = new queryCore.QueryObserver(client, options);
+  const unsubscribe = observer.subscribe(() => {});
+  t.after(unsubscribe);
+  await client.fetchQuery(options);
+  auth.observeAuthIdentity("account-a");
+  assert.equal((await client.fetchQuery({ ...options, staleTime: 0 })).length, 205);
+  auth.observeAuthIdentity("account-b");
+  await client.cancelQueries();
+  await client.resetQueries();
+  assert.equal(client.getQueryData(options.queryKey), undefined);
+  assert.notDeepEqual(
+    options.queryKey,
+    api.completedBulkTrainingSessionsQueryOptions("owner", null, "2999-12-31", "account-b")
+      .queryKey,
+  );
+});
+test("AbortSignal stops child hydration even if transport ignores abort", async () => {
+  const auth = actualAuth();
+  auth.observeAuthIdentity("a");
+  const controller = new AbortController();
+  let reads = 0;
+  const { api } = fixture({
+    auth,
+    beforeRead: () => {
+      if (++reads === 2) controller.abort();
+    },
+  });
+  await assert.rejects(
+    api
+      .completedBulkTrainingSessionsQueryOptions("owner", null, "2999-12-31", "a")
+      .queryFn({ signal: controller.signal }),
+    queryCore.isCancelledError,
+  );
+  assert.equal(reads, 2);
+});
+
+test("measure realistic complete-history request counts without per-exercise N+1", async (t) => {
+  for (const apiCap of [1000, 37]) {
+    const { api, calls } = fixture({ apiCap });
+    const rows = await api
+      .completedBulkTrainingSessionsQueryOptions("owner", null, "2999-12-31")
+      .queryFn();
+    const requests = calls.filter((c) => c.limit);
+    assert.equal(rows.length, 205);
+    assert.equal(rows.flatMap((s) => s.exercises).flatMap((e) => e.sets).length, 3280);
+    assert.ok(requests.length < 205);
+    t.diagnostic(
+      `205 sessions / 410 exercises / 3280 sets, transport cap ${apiCap}: ${requests.length} requests`,
+    );
+  }
 });

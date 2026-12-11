@@ -1,3 +1,5 @@
+import { privateHistoryReadiness } from "@/lib/private-history-readiness";
+import { privateEnduranceRecords } from "@/lib/endurance-records";
 import { useState } from "react";
 import { format, parseISO } from "date-fns";
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -34,24 +36,44 @@ function EndurancePage() {
   // previous period for comparisons; All time starts at the actual Challenge start.
   const range = challenge.data
     ? {
-        start: previousRange?.start ?? selectedRange.start ?? challenge.data.start_date,
+        start: [
+          previousRange?.start ?? selectedRange.start ?? challenge.data.start_date,
+          challenge.data.start_date,
+        ].sort()[0]!,
         end: selectedRange.end,
       }
     : null;
   const activities = useEnduranceActivities(challengeId, range);
+  const challengeHistory = privateHistoryReadiness(challenge);
+  const activityHistory = privateHistoryReadiness(activities);
+  const unavailable = !challengeHistory.ready ? challengeHistory : activityHistory;
+  const error = challengeHistory.error || (challenge.data ? activityHistory.error : null);
+  const freshness = [
+    challengeHistory.ready ? challengeHistory.message : "",
+    challenge.data && activityHistory.ready ? activityHistory.message : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <AppShell>
       <ProgressHeader>
         <PeriodPicker period={period} onChange={setPeriod} />
       </ProgressHeader>
       <ProgressNav active="endurance" />
-      {challenge.error || activities.error ? (
+      {freshness ? (
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
+          {freshness}
+        </p>
+      ) : null}
+      {error ? (
         <DataError
           message="Could not load your activities. Please retry."
-          onRetry={() => void (challenge.error ? challenge.refetch() : activities.refetch())}
+          onRetry={() => void (challengeHistory.error ? challenge.refetch() : activities.refetch())}
         />
-      ) : challenge.isLoading ? (
-        <div className="h-48 animate-pulse rounded-[20px] bg-card" aria-label="Loading endurance" />
+      ) : !challengeHistory.ready ? (
+        <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+          {unavailable.message || "History is not ready yet."}
+        </p>
       ) : !challenge.data ? (
         <Card className="p-[18px]">
           <p className="text-[15px] font-medium">No challenge yet</p>
@@ -66,10 +88,16 @@ function EndurancePage() {
             Start a challenge
           </Link>
         </Card>
-      ) : !user || activities.isLoading ? (
-        <div className="h-48 animate-pulse rounded-[20px] bg-card" aria-label="Loading endurance" />
+      ) : !user || !activityHistory.ready ? (
+        <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+          {unavailable.message || "History is not ready yet."}
+        </p>
       ) : (
         <EnduranceBody
+          records={privateEnduranceRecords(activities.data ?? [], user.id, {
+            start: challenge.data.start_date,
+            end: selectedRange.end,
+          })}
           runs={runningPeriodStats(activities.data ?? [], user.id, selectedRange, previousRange)}
           rides={cyclingPeriodStats(activities.data ?? [], user.id, selectedRange, previousRange)}
           weekly={{
@@ -95,7 +123,9 @@ export function EnduranceBody({
   runs,
   rides,
   weekly,
+  records,
 }: {
+  records?: ReturnType<typeof privateEnduranceRecords>;
   runs: ReturnType<typeof runningPeriodStats>;
   rides: ReturnType<typeof cyclingPeriodStats>;
   weekly: Record<ActivityMode, ReturnType<typeof rawWeeklyDistance>>;
@@ -113,6 +143,7 @@ export function EnduranceBody({
   const choosePoint = (id: string) => setSelectedIds((old) => ({ ...old, [mode]: id }));
   const metric = riding ? rides.speed : runs.pace;
   const formatMetric = (value: number) => (riding ? `${fmt(value, 1)} km/h` : formatPace(value));
+  const personal = records?.[mode];
   const weeks = weekly[mode];
   // Four accessible bars per page fit 320px without a horizontal scroll strip.
   const lastOffset = Math.max(0, weeks.bars.length - 4);
@@ -129,6 +160,42 @@ export function EnduranceBody({
 
   return (
     <div className="min-w-0 space-y-3">
+      {personal && records ? (
+        <Card className="min-w-0 space-y-2">
+          <p className="font-semibold">Recorded {riding ? "ride" : "run"} records</p>
+          <p className="break-words text-xs text-muted-foreground">
+            This Challenge only · {records.scope.start}–{records.scope.end}. Self-recorded
+            activities, not verified splits.
+          </p>
+          <div className="grid min-w-0 grid-cols-1 gap-2 min-[375px]:grid-cols-2">
+            <p className="break-words text-sm">
+              Longest:{" "}
+              {personal.longest
+                ? `${fmt(Number(personal.longest.distance_km), 2)} km · ${personal.longest.activity_date}`
+                : "No activities yet"}
+            </p>
+            <p className="break-words text-sm">Total: {fmt(personal.totalKm, 2)} raw km</p>
+            <p className="break-words text-sm">
+              Fastest recorded average:{" "}
+              {personal.fastest
+                ? `${formatMetric(personal.fastest.metric)} · ${fmt(personal.fastest.distanceKm, 2)} km · ${personal.fastest.durationSeconds} sec`
+                : "No valid timing yet"}
+            </p>
+            <p className="break-words text-sm">
+              Best completed week:{" "}
+              {personal.bestWeek
+                ? `${fmt(personal.bestWeek.distanceKm, 2)} km · ${personal.bestWeek.date}`
+                : "No complete week available"}
+            </p>
+            <p className="break-words text-sm">
+              Best completed month:{" "}
+              {personal.bestMonth
+                ? `${fmt(personal.bestMonth.distanceKm, 2)} km · ${personal.bestMonth.date.slice(0, 7)}`
+                : "No complete month available"}
+            </p>
+          </div>
+        </Card>
+      ) : null}
       <div
         className="grid grid-cols-2 gap-1 rounded-[13px] bg-card p-1"
         role="group"

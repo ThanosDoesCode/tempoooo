@@ -1,3 +1,4 @@
+import { assertCurrentAuthIdentity, captureAuthIdentity, useAuth } from "./auth";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
@@ -138,13 +139,18 @@ function mapSessions(
   }));
 }
 
-async function hydrateSessions(sessions: SessionRow[]): Promise<BulkTrainingSession[]> {
+async function hydrateSessions(
+  sessions: SessionRow[],
+  signal?: AbortSignal,
+  check = () => {},
+): Promise<BulkTrainingSession[]> {
   if (!sessions.length) return [];
   const result: BulkTrainingSession[] = [];
   // Bound IN lists as well as response sizes, including large completed histories.
   for (let offset = 0; offset < sessions.length; offset += 20) {
     const batch = sessions.slice(offset, offset + 20);
     const exercises = await readAllById<ExerciseRow>((cursor) => {
+      check();
       let query = supabase
         .from("bulk_training_session_exercises")
         .select("*")
@@ -155,13 +161,15 @@ async function hydrateSessions(sessions: SessionRow[]): Promise<BulkTrainingSess
         .order("id")
         .limit(HISTORY_READ_PAGE_SIZE);
       if (cursor) query = query.gt("id", cursor);
-      return query;
+      return signal ? query.abortSignal(signal) : query;
     });
+    check();
     const sets: SetRow[] = [];
     for (let offset = 0; offset < exercises.length; offset += 50) {
       const ids = exercises.slice(offset, offset + 50).map((exercise) => exercise.id);
       sets.push(
         ...(await readAllById<SetRow>((cursor) => {
+          check();
           let query = supabase
             .from("bulk_training_session_sets")
             .select("*")
@@ -169,10 +177,11 @@ async function hydrateSessions(sessions: SessionRow[]): Promise<BulkTrainingSess
             .order("id")
             .limit(HISTORY_READ_PAGE_SIZE);
           if (cursor) query = query.gt("id", cursor);
-          return query;
+          return signal ? query.abortSignal(signal) : query;
         })),
       );
     }
+    check();
     result.push(...mapSessions(batch, exercises, sets));
   }
   return result;
@@ -239,13 +248,19 @@ export const completedBulkTrainingSessionsQueryOptions = (
   bulkProfileId: string | null,
   from: string | null,
   to: string,
-) =>
-  queryOptions({
-    queryKey: ["bulk-training-sessions", "completed", bulkProfileId, from, to],
+  userId?: string,
+) => {
+  const revision = captureAuthIdentity();
+  return queryOptions({
+    queryKey: ["bulk-training-sessions", "completed", bulkProfileId, from, to, userId ?? null],
     enabled: !!bulkProfileId,
-    queryFn: async () => {
+    queryFn: async (context?: { signal?: AbortSignal }) => {
+      const signal = context?.signal;
+      const check = () => assertCurrentAuthIdentity(revision, signal, userId);
+      check();
       if (!bulkProfileId) return [];
       const data = await readAllById<SessionRow>((cursor) => {
+        check();
         let query = supabase
           .from("bulk_training_sessions")
           .select("*")
@@ -256,17 +271,19 @@ export const completedBulkTrainingSessionsQueryOptions = (
           .limit(HISTORY_READ_PAGE_SIZE);
         if (from) query = query.gte("completed_at", from);
         if (cursor) query = query.gt("id", cursor);
-        return query;
+        return signal ? query.abortSignal(signal) : query;
       });
+      check();
       data.sort(
         (a, b) => b.completed_at!.localeCompare(a.completed_at!) || b.id.localeCompare(a.id),
       );
-      return hydrateSessions(data);
+      return hydrateSessions(data, signal, check);
     },
     staleTime: 30_000,
     retry: shouldRetryRead,
     retryDelay: readRetryDelay,
   });
+};
 
 export function useActiveBulkTrainingSession(bulkProfileId: string | null) {
   return useQuery(activeBulkTrainingSessionQueryOptions(bulkProfileId));
@@ -281,7 +298,11 @@ export function useCompletedBulkTrainingSessions(
   from: string | null,
   to: string,
 ) {
-  return useQuery(completedBulkTrainingSessionsQueryOptions(bulkProfileId, from, to));
+  const { user } = useAuth();
+  return useQuery({
+    ...completedBulkTrainingSessionsQueryOptions(bulkProfileId, from, to, user?.id),
+    enabled: !!bulkProfileId && !!user,
+  });
 }
 
 /** Completed sessions by persisted workout_date (inclusive local dates). Lightweight: no sets. */

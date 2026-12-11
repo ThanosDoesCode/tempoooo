@@ -10,12 +10,14 @@ import { progressRecordEvents, workingPerformanceLabel } from "@/lib/strength-pr
 import { ExerciseRecordSummary } from "@/components/ExerciseRecordSummary";
 import {
   groupExerciseRecords,
+  exerciseRecordSessionCount,
   resolveExerciseRecord,
   exerciseRecordKey,
   type ExerciseRecord,
 } from "@/lib/exercise-records";
+import { liftEstimate, estimatedSetMax } from "@/lib/strength-estimates";
 import { userFacingError } from "@/lib/network-errors";
-import type { PersonalRecord } from "@/lib/personal-records";
+import { recordBasisLabel, type PersonalRecord } from "@/lib/personal-records";
 
 export const Route = createFileRoute("/_authenticated/bulk/prs")({
   validateSearch: z.object({
@@ -27,11 +29,11 @@ export const Route = createFileRoute("/_authenticated/bulk/prs")({
 });
 
 const number = (value: number | null) =>
-  value == null ? "—" : value.toLocaleString("en-GB", { maximumFractionDigits: 1 });
+  value == null ? "—" : value.toLocaleString("en-GB", { maximumFractionDigits: 2 });
 
 function PersonalRecordsPage() {
   const { record: selectedKey, period } = Route.useSearch();
-  const { records, loading, error, refetch } = useStrengthModel();
+  const { records, loading, error, refetch, availability, freshness } = useStrengthModel();
   const events = period ? progressRecordEvents(records, progressRange(period)) : [];
   const groups = groupExerciseRecords(records);
   const selected = selectedKey ? resolveExerciseRecord(groups, selectedKey) : undefined;
@@ -40,7 +42,12 @@ function PersonalRecordsPage() {
 
   return (
     <AppShell>
-      {selected ? (
+      {freshness ? (
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
+          {freshness}
+        </p>
+      ) : null}
+      {selected && !error && !loading ? (
         <RecordDetail group={selected} />
       ) : (
         <>
@@ -61,7 +68,9 @@ function PersonalRecordsPage() {
               onRetry={() => void refetch()}
             />
           ) : loading ? (
-            <div className="h-40 animate-pulse rounded-2xl bg-card" />
+            <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+              {availability?.message ?? "Loading complete history…"}
+            </p>
           ) : period ? (
             <div className="space-y-2">
               {events.length ? (
@@ -92,22 +101,26 @@ function PersonalRecordsPage() {
                               {event.record.side
                                 ? `${event.record.side === "left" ? "Left" : "Right"}: `
                                 : ""}
-                              {event.kind === "volume"
-                                ? `${number(event.performance.volume)} kg volume`
-                                : event.kind === "reps"
-                                  ? `${event.performance.repCount} reps${event.performance.repLoad != null ? ` @ ${number(event.performance.repLoad)} kg` : ""}`
-                                  : workingPerformanceLabel(
-                                      { ...event.record, side: null },
-                                      event.performance,
-                                    )}
+                              {event.kind === "estimate"
+                                ? `Estimated 1RM ${number(estimatedSetMax(event.performance.load, event.performance.reps))} kg · ${workingPerformanceLabel(event.record, event.performance)}`
+                                : event.kind === "volume"
+                                  ? `${number(event.performance.volume)} kg volume`
+                                  : event.kind === "reps"
+                                    ? `${event.performance.repCount} reps${event.performance.repLoad != null ? ` @ ${number(event.performance.repLoad)} kg` : ""}`
+                                    : workingPerformanceLabel(
+                                        { ...event.record, side: null },
+                                        event.performance,
+                                      )}
                             </p>
                             <p className="mt-1 text-xs text-muted-foreground">
                               {format(parseISO(event.performance.date), "d MMM yyyy")} ·{" "}
-                              {event.kind === "weight"
-                                ? "Weight PR"
-                                : event.kind === "reps"
-                                  ? "Rep PR"
-                                  : "Volume PR"}
+                              {event.kind === "estimate"
+                                ? "Estimated 1RM improvement"
+                                : event.kind === "weight"
+                                  ? "Weight PR"
+                                  : event.kind === "reps"
+                                    ? "Rep PR"
+                                    : "Volume PR"}
                             </p>
                           </div>
                         ))}
@@ -135,12 +148,8 @@ function PersonalRecordsPage() {
                   <p className="break-words font-semibold">{group.name}</p>
                   <ExerciseRecordSummary group={group} range={progressRange("all")} kind="best" />
                   <p className="text-xs text-muted-foreground">
-                    {
-                      new Set(
-                        group.records.flatMap((record) => record.performances.map((p) => p.date)),
-                      ).size
-                    }{" "}
-                    completed performances · Open exercise history
+                    {exerciseRecordSessionCount(group)} completed performances · Open exercise
+                    history
                   </p>
                 </Link>
               ))}
@@ -191,6 +200,7 @@ function RecordDetail({ group }: { group: ExerciseRecord }) {
   );
 }
 function SideRecordHistory({ record, showLabel }: { record: PersonalRecord; showLabel: boolean }) {
+  const estimate = liftEstimate(record);
   return (
     <section className="mb-5 min-w-0">
       {showLabel ? (
@@ -198,14 +208,19 @@ function SideRecordHistory({ record, showLabel }: { record: PersonalRecord; show
           {record.side === "left" ? "Left" : record.side === "right" ? "Right" : "Standard"}
         </h2>
       ) : null}
-      <div className="grid grid-cols-3 gap-2">
+      <p className="mb-2 break-words text-xs text-muted-foreground">{recordBasisLabel(record)}</p>
+      <div className="grid grid-cols-1 gap-2 min-[375px]:grid-cols-3">
         <RecordCard
-          label="Weight PR"
-          value={`${number(record.bestWeight?.load ?? null)} kg`}
+          label="Heaviest recorded"
+          value={
+            record.isBodyweight
+              ? "Unavailable for this load basis"
+              : `${number(record.bestWeight?.load ?? null)} kg`
+          }
           date={record.bestWeight?.date}
         />
         <RecordCard
-          label="Rep PR"
+          label="Most reps"
           value={
             record.bestReps
               ? `${record.bestReps.repCount} @ ${number(record.bestReps.repLoad)} kg`
@@ -214,11 +229,33 @@ function SideRecordHistory({ record, showLabel }: { record: PersonalRecord; show
           date={record.bestReps?.date}
         />
         <RecordCard
-          label="Volume PR"
-          value={`${number(record.bestVolume?.volume ?? null)} kg`}
+          label="Recorded volume"
+          value={`${number(record.bestVolume?.volume ?? null)} kg·reps`}
           date={record.bestVolume?.date}
         />
-      </div>{" "}
+      </div>
+      {estimate.best ? (
+        <p className="mt-3 text-sm">
+          Best historical estimated 1RM: {number(estimate.best!.value)} kg ·{" "}
+          {workingPerformanceLabel(record, {
+            ...record.bestReps!,
+            load: estimate.best!.load,
+            reps: estimate.best!.reps,
+          })}
+        </p>
+      ) : null}
+      {record.repsAtLoad?.length ? (
+        <div className="mt-3 space-y-1">
+          <p className="text-xs text-muted-foreground">
+            Most reps at each comparable recorded load
+          </p>
+          {record.repsAtLoad.map((p) => (
+            <p key={p.load} className="break-words text-sm">
+              {workingPerformanceLabel(record, p)}
+            </p>
+          ))}
+        </div>
+      ) : null}
       <section className="mt-5">
         <SectionTitle>History</SectionTitle>
         <div className="mt-2 space-y-2">

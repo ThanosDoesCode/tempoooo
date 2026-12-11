@@ -42,6 +42,17 @@ export function presentationComponent(file, modules = {}, globals = {}) {
       if (name === "@/components/SignOutButton")
         return presentationComponent("src/components/SignOutButton.tsx", modules, globals);
       if (name === "./MealDeleteDialog") return { MealDeleteDialog: "MealDeleteDialog" };
+      if (
+        [
+          "@/lib/personal-records",
+          "@/lib/strength-estimates",
+          "@/lib/endurance-records",
+          "@/lib/private-history-readiness",
+        ].includes(name)
+      )
+        return require(`../src/lib/${name.split("/").at(-1)}.ts`);
+      if (name === "./private-history-readiness.ts")
+        return require("../src/lib/private-history-readiness.ts");
       if (name === "./exercise-records.ts" || name === "@/lib/exercise-records")
         return require("../src/lib/exercise-records.ts");
       if (name === "@/components/ExerciseRecordSummary")

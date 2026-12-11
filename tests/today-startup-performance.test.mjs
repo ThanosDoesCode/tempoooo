@@ -109,6 +109,7 @@ function transport(tables, { fail, gate } = {}) {
 }
 const queryModule = (file, supabase, extra = {}) =>
   presentationComponent(file, {
+    "./auth": { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
     "@tanstack/react-query": { queryOptions, useQuery() {} },
     "@/integrations/supabase/client": { supabase },
     "./network-errors": network,
@@ -687,4 +688,25 @@ test("Today's Planner read is one bounded server read that skips completed rows 
     assert.doesNotMatch(read(file), /planner/i, file);
   const today = read("src/routes/_authenticated/bulk/index.tsx");
   assert.doesNotMatch(today.slice(0, today.indexOf("return (")), /usePlannerUpcoming|planned/i);
+});
+
+test("Legacy store publishes no placeholder before the complete history snapshot succeeds", async () => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const tables = legacyRows();
+  const t = transport(tables, { gate: () => held });
+  const api = storeFixture(t);
+  api.selectBulk(profile, "owner");
+  assert.equal(api.useAppData(), null);
+  const pending = api.loadBulk(profile, "owner");
+  assert.equal(api.useAppData(), null);
+  release();
+  await pending;
+  assert.ok(api.useAppData());
+  assert.ok(Object.keys(api.useAppData().workouts).length > 0);
+  api.clearBulk();
+  assert.equal(api.useAppData(), null);
+  const failing = storeFixture(transport(tables, { fail: "bulk_workouts" }));
+  await assert.rejects(failing.loadBulk(profile, "owner"));
+  assert.equal(failing.useAppData(), null);
 });

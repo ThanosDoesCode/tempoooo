@@ -138,20 +138,28 @@ function OwnProgress({ data }: { data: AppData }) {
             label="Strength"
             up={strengthTile.up > 0}
             big={
-              strength.loading
-                ? "Loading progress…"
-                : strengthTile.total > 0
-                  ? `${strengthTile.up} of ${strengthTile.total}`
-                  : "No data yet"
+              strength.error
+                ? "Progress unavailable"
+                : strength.loading
+                  ? strength.availability?.state === "offline"
+                    ? "Offline"
+                    : "Loading progress…"
+                  : strengthTile.total > 0
+                    ? `${strengthTile.up} of ${strengthTile.total}`
+                    : "No data yet"
             }
             sub={
-              strength.loading
-                ? "Tracked lifts"
-                : strengthTile.comparable > 0
-                  ? "tracked lifts up"
-                  : strengthTile.total > 0
-                    ? "Complete a workout"
-                    : "Choose tracked lifts"
+              strength.error
+                ? "Try again to load history"
+                : strength.loading
+                  ? (strength.availability?.message ?? "Tracked lifts")
+                  : strength.freshness
+                    ? strength.freshness
+                    : strengthTile.comparable > 0
+                      ? "tracked lifts up"
+                      : strengthTile.total > 0
+                        ? "Complete a workout"
+                        : "Choose tracked lifts"
             }
             empty={strengthTile.comparable === 0}
             spark={[]}

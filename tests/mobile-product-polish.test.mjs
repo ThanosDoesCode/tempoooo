@@ -38,6 +38,7 @@ const publicSession = (overrides = {}) => ({
   startedAt: "2026-09-06T09:00:00Z",
   completedAt: "2026-09-06T10:00:00Z",
   updatedAt: "2026-09-06T10:00:00Z",
+  workoutDate: "2026-09-06",
   exercises: [],
   ...overrides,
 });
@@ -86,7 +87,7 @@ test("public PRs use completed sets, keep stable identities and expose each reco
   assert.equal(records[0].bestReps.repCount, 12);
   assert.equal(records[0].bestReps.repLoad, 20);
   assert.equal(records[0].bestVolume.volume, 440);
-  assert.equal(records[0].bestWeight.date, completed.completedAt);
+  assert.equal(records[0].bestWeight.date, completed.workoutDate);
 });
 
 test("public unilateral PRs remain side-specific and bodyweight never invents missing mass", () => {
@@ -125,8 +126,8 @@ test("public unilateral PRs remain side-specific and bodyweight never invents mi
   );
   const pullUp = records.find((record) => record.exerciseId === "system:pull-up");
   assert.equal(pullUp.isBodyweight, true);
-  assert.equal(pullUp.bestWeight.load, 10);
-  assert.equal(pullUp.bestWeight.bodyweight, null);
+  assert.equal(pullUp.bestReps.load, 10);
+  assert.equal(pullUp.bestReps.bodyweight, null);
 });
 
 test("legacy PRs reuse effective load and dumbbell-pair volume while excluding drafts", () => {
@@ -159,11 +160,11 @@ test("legacy PRs reuse effective load and dumbbell-pair volume while excluding d
   const pullUp = records.find((record) => record.name === "Pull-Ups");
   assert.equal(press.bestWeight.load, 16);
   assert.equal(press.bestVolume.volume, 832);
-  assert.equal(pullUp.bestWeight.load, 80);
-  assert.equal(pullUp.bestWeight.bodyweight, 70);
+  assert.equal(pullUp.bestReps.load, 80);
+  assert.equal(pullUp.bestReps.bodyweight, 70);
 });
 
-test("unified Goal PRs merge preserved legacy history with normalized sessions", () => {
+test("unified Goal PRs preserve distinct Legacy/normalized load conventions", () => {
   const data = structuredClone(DEFAULT_DATA);
   data.workouts = {
     "2026-08-20": {
@@ -184,13 +185,14 @@ test("unified Goal PRs merge preserved legacy history with normalized sessions",
     }),
   ]);
   const records = mergePersonalRecords(normalized, deriveLegacyPersonalRecords(data));
-  const row = records.find((record) => record.name === "Cable Row");
+  const row = records.find((record) => record.exerciseId === "system:cable-row");
   assert.ok(row);
   assert.equal(row.exerciseId, "system:cable-row");
-  assert.equal(row.performances.length, 2);
+  assert.equal(row.performances.length, 1);
+  assert.equal(records.length, 2);
   assert.equal(row.bestWeight.load, 45);
   assert.equal(
-    row.performances.some((performance) => performance.date === "2026-08-20"),
+    records.some((r) => r.performances.some((performance) => performance.date === "2026-08-20")),
     true,
   );
 });

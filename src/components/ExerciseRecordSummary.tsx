@@ -24,11 +24,21 @@ export function ExerciseRecordSummary({
               key={row.record.key}
               className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
             >
-              <span className="text-sm text-muted-foreground">{row.label}</span>
+              <span className="min-w-0 break-words text-sm text-muted-foreground">
+                {row.label}
+                {model.rows.filter((other) => other.record.side === row.record.side).length > 1
+                  ? ` · ${row.basisLabel}`
+                  : ""}
+              </span>
               <span className="num min-w-0 break-words text-sm font-semibold">{row.value}</span>
             </div>
           ))
         : null}
+      {[...new Set(model.rows.map((row) => row.basisLabel))].map((label) => (
+        <p key={label} className="break-words text-xs text-muted-foreground">
+          {label}
+        </p>
+      ))}
       {model.commonComparison ? (
         <p className="text-sm text-muted-foreground">{model.commonComparison}</p>
       ) : (
@@ -43,7 +53,8 @@ export function ExerciseRecordSummary({
       )}
       {model.commonEstimate != null ? (
         <p className="num text-xs text-muted-foreground">
-          Estimated 1RM {fmt(model.commonEstimate, 1)} kg each side
+          {kind === "best" ? "Best historical estimated 1RM" : "Latest estimated 1RM"}{" "}
+          {fmt(model.commonEstimate, 1)} kg each side
           {model.commonEstimateChange != null ? ` · ${signed(model.commonEstimateChange, 0)}%` : ""}
         </p>
       ) : (
@@ -53,6 +64,10 @@ export function ExerciseRecordSummary({
               {model.unilateral && row.label ? `${row.label} estimated 1RM: ` : "Estimated 1RM "}
               {fmt(row.estimate, 1)} kg
               {row.estimateChange != null ? ` · ${signed(row.estimateChange, 0)}%` : ""}
+              {kind === "best" ? " · best historical estimate" : " · latest estimate"}
+              {row.estimateSupport
+                ? ` · ${row.estimateSupport.load} kg × ${row.estimateSupport.reps}`
+                : ""}
             </p>
           ) : null,
         )

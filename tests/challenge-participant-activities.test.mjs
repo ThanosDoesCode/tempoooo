@@ -6,6 +6,7 @@ import { presentationComponent } from "./presentation-component-fixture.mjs";
 import { evidenceWeekFinalized } from "../src/lib/challenge-evidence.ts";
 
 const C = presentationComponent("src/lib/challenge.ts", {
+  "./auth": { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
   "date-fns": dateFns,
   "@tanstack/react-query": { queryOptions: (options) => options },
   "@/integrations/supabase/client": {},
@@ -240,4 +241,73 @@ test("opponent detail reuses the authorized evidence flow and never offers edit/
   assert.equal(ui.find("Link").filter((node) => node.props.to === "/challenge/add").length, 0);
   assert.equal(ui.find("button").filter((node) => /Delete/.test(textOf(node))).length, 0);
   assert.match(ui.text(), /Only the person who logged this activity can edit it/);
+});
+
+test("Endurance lifetime-in-Challenge reads are account scoped and fence a late ignored-abort response", async (t) => {
+  const query = await import("@tanstack/react-query");
+  const network = await import("../src/lib/network-errors.ts");
+  const pages = await import("../src/lib/challenge-activity-data.ts");
+  const auth = presentationComponent("src/lib/auth.ts", {
+    react: {},
+    "@tanstack/react-query": query,
+    "@/integrations/supabase/client": { supabase: {} },
+    "@/lib/browser-data": {},
+    "@/lib/network-errors": network,
+    "./in-app-back": { observeNavigationIdentity() {} },
+  });
+  auth.observeAuthIdentity("a");
+  let release,
+    started = false;
+  const held = new Promise((resolve) => (release = resolve));
+  const request = {
+    select() {
+      return this;
+    },
+    eq() {
+      return this;
+    },
+    order() {
+      return this;
+    },
+    limit() {
+      return this;
+    },
+    gte() {
+      return this;
+    },
+    lte() {
+      return this;
+    },
+    abortSignal() {
+      return this;
+    },
+    then(resolve, reject) {
+      started = true;
+      return held.then(() => ({ data: [activity("a")], error: null })).then(resolve, reject);
+    },
+  };
+  const api = presentationComponent("src/lib/challenge.ts", {
+    "./auth": auth,
+    "date-fns": dateFns,
+    "@tanstack/react-query": query,
+    "@/integrations/supabase/client": { supabase: { from: () => request } },
+    "./challenge-activity-data": pages,
+    "./privileged-rpcs.functions": {},
+  });
+  const client = new query.QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  t.after(() => client.clear());
+  const range = { start: "2026-10-12", end: "2026-12-10" };
+  const options = api.enduranceActivitiesQueryOptions("challenge", range, "a");
+  const settled = client.fetchQuery(options).catch((e) => e);
+  while (!started) await new Promise((r) => setImmediate(r));
+  auth.observeAuthIdentity("b");
+  release();
+  assert.ok(query.isCancelledError(await settled));
+  assert.equal(client.getQueryData(options.queryKey), undefined);
+  assert.notDeepEqual(
+    options.queryKey,
+    api.enduranceActivitiesQueryOptions("challenge", range, "b").queryKey,
+  );
 });

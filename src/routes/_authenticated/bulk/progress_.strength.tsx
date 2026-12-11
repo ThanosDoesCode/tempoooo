@@ -57,7 +57,8 @@ function StrengthBody({ data, period }: { data: AppData; period: ProgressPeriod 
   const range = progressRange(period);
   const { publicId } = useProgressMode();
   const plan = useActiveTrainingPlan(publicId);
-  const { records, workoutRecords, loading, error, refetch } = useStrengthModel();
+  const { records, workoutRecords, loading, error, refetch, availability, freshness } =
+    useStrengthModel();
   const [trackedNames, setTrackedNames, resetTrackedNames, candidates, planLoading] =
     useTrackedLifts(data);
   const [search, setSearch] = useState("");
@@ -93,8 +94,20 @@ function StrengthBody({ data, period }: { data: AppData; period: ProgressPeriod 
       />
     );
 
+  if (loading)
+    return (
+      <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+        {availability?.message ?? "Loading complete history…"}
+      </p>
+    );
+
   return (
     <div className="space-y-3">
+      {freshness ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {freshness}
+        </p>
+      ) : null}
       <Card className="space-y-2 px-[18px] py-4">
         <div className="num text-[30px] font-semibold">
           {adherence.percentage != null ? `${adherence.percentage}%` : adherence.completed}
