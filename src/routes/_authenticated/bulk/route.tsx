@@ -40,7 +40,7 @@ export const Route = createFileRoute("/_authenticated/bulk")({
     // explicit "Start My Goal" action instead; onboarding stays opt-in.
     if (!preferred) throw redirect({ to: "/bulk-access-denied", replace: true });
     // Historical screens retain lazy compatibility hydration; Today has bounded readers.
-    if (!today)
+    if (!today && location.pathname !== "/bulk/progress/achievements")
       void prefetchBulk(preferred.bulk_profile_id).catch(() => {
         // BulkLayout owns snapshot loading/error UI; history never holds the global cover.
       });
@@ -85,6 +85,7 @@ function BulkLayout() {
   const { bulkId } = useBulkMeta();
   const data = useAppData();
   const today = pathname === "/bulk" || pathname === "/bulk/";
+  const boundedHistory = pathname === "/bulk/progress/achievements";
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -95,7 +96,8 @@ function BulkLayout() {
       if (!today) void navigate({ to: "/bulk-access-denied", replace: true });
       return;
     }
-    if (today) {
+    if (today || boundedHistory) {
+      if (boundedHistory) setError(null);
       selectBulk(preferred.bulk_profile_id, preferred.role);
       return;
     }
@@ -105,9 +107,9 @@ function BulkLayout() {
         setError(userFacingError(e, "load your plan"));
       });
     }
-  }, [memberships, bulkId, navigate, pathname, today, data]);
+  }, [memberships, bulkId, navigate, pathname, today, boundedHistory, data]);
 
-  if (error && !today) {
+  if (error && !today && !boundedHistory) {
     return (
       <AppShell>
         <PageHeader title="Plan unavailable" />
@@ -131,7 +133,7 @@ function BulkLayout() {
   if (
     isLoading ||
     (!memberships && !error) ||
-    (preferred && (bulkId !== preferred.bulk_profile_id || (!today && !data)))
+    (preferred && (bulkId !== preferred.bulk_profile_id || (!today && !boundedHistory && !data)))
   ) {
     return <PageSkeleton label="Loading plan" />;
   }

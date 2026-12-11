@@ -4,12 +4,12 @@ import { runningPeriodStats, cyclingPeriodStats, rawWeeklyDistance } from "./end
 import type { ProgressRange } from "./progress-period.ts";
 
 /** Complete, caller-authorized Challenge scope only; no account-lifetime or physical-time claims. */
-export function privateEnduranceRecords(
+export function eligiblePrivateActivities(
   activities: Activity[],
   userId: string,
   range: ProgressRange & { start: string },
 ) {
-  const rows = [
+  return [
     ...new Map(
       activities
         .filter(
@@ -31,6 +31,14 @@ export function privateEnduranceRecords(
         ? a.duration_seconds
         : null,
   }));
+}
+
+export function privateEnduranceRecords(
+  activities: Activity[],
+  userId: string,
+  range: ProgressRange & { start: string },
+) {
+  const rows = eligiblePrivateActivities(activities, userId, range);
   const run = runningPeriodStats(rows, userId, range);
   const ride = cyclingPeriodStats(rows, userId, range);
   const modeRecords = (type: "run" | "cycle") => {

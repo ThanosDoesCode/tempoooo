@@ -710,3 +710,19 @@ test("Legacy store publishes no placeholder before the complete history snapshot
   await assert.rejects(failing.loadBulk(profile, "owner"));
   assert.equal(failing.useAppData(), null);
 });
+
+test("Achievements uses the bounded layout entry without photos/full snapshot; Today remains bounded", async () => {
+  const f = routeFixture();
+  const client = new QueryClient();
+  try {
+    for (const path of ["/bulk/progress/achievements", "/bulk"]) {
+      f.enter(path);
+      await f.route.beforeLoad({ context: { queryClient: client }, location: { pathname: path } });
+      f.ui.render();
+      assert.equal(f.ui.find("Outlet").length, 1);
+    }
+    assert.ok(f.calls.every((call) => call[0] !== "load" && call[0] !== "prefetch"));
+  } finally {
+    client.clear();
+  }
+});

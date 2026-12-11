@@ -301,7 +301,8 @@ test("notification cache is account-specific and cleared on logout/account switc
 
 test("notification Challenge deep link remains member-scoped and leaves default routing unchanged", () => {
   const source = read("src/lib/challenge.ts");
-  assert.match(source, /challengeId \? \["challenge", challengeId\] : \["challenge"\]/);
+  assert.match(source, /challengeId\s*\?\s*\["challenge", challengeId\]\s*:\s*\["challenge"\]/);
+  assert.match(source, /\["challenge", "account", userId, challengeId \?\? null\]/);
   assert.match(source, /\.eq\("user_id", uid\)/);
   assert.match(source, /if \(challengeId\) query = query\.eq\("challenge_id", challengeId\)/);
   assert.match(read("src/routes/_authenticated/challenge/index.tsx"), /Route\.useSearch\(\)/);

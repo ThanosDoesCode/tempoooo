@@ -359,7 +359,7 @@ test("waiting refresh updates actual shared query caches, foreground/expiry trig
     listeners = new Map();
   let serverMembers = [{ userId: "me" }];
   for (const [key, value] of [
-    [["challenge"], () => challenge],
+    [["challenge", "account", "me", null], () => challenge],
     [["challenge-members", "challenge"], () => serverMembers],
     [["challenge-outgoing-invitation", "challenge"], () => invitation],
   ])

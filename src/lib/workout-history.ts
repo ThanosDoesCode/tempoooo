@@ -116,7 +116,7 @@ export const legacyRecordSetKey = (date: string, exercise: string, index: number
   `legacy:${date}:${entryIndex}:${exercise}:${index}`;
 
 /** Strength counts actual retained logs, not a gym checkbox left after deletion. */
-export function recordedLegacyWorkouts(data: AppData | null) {
+export function recordedLegacyWorkouts(data: Pick<AppData, "workouts"> | null) {
   return Object.fromEntries(
     Object.entries(data?.workouts ?? {})
       .filter(
@@ -128,10 +128,10 @@ export function recordedLegacyWorkouts(data: AppData | null) {
   );
 }
 
-export function groupWorkoutWeeks(rows: HistoryWorkout[], today: string) {
+export function groupWorkoutWeeks<T extends { date: string }>(rows: T[], today: string) {
   const current = format(startOfWeek(parseISO(today), { weekStartsOn: 1 }), "yyyy-MM-dd");
   const last = format(addDays(parseISO(current), -7), "yyyy-MM-dd");
-  const groups = new Map<string, HistoryWorkout[]>();
+  const groups = new Map<string, T[]>();
   for (const row of rows) {
     const key = format(startOfWeek(parseISO(row.date), { weekStartsOn: 1 }), "yyyy-MM-dd");
     groups.set(key, [...(groups.get(key) ?? []), row]);

@@ -42,7 +42,7 @@ export function usePendingChallengeRefresh(
       refreshing = true;
       try {
         await Promise.all([
-          qc.refetchQueries({ queryKey: ["challenge"], exact: true, type: "active" }),
+          qc.refetchQueries({ queryKey: ["challenge"], type: "active" }),
           qc.refetchQueries({ queryKey: ["challenge-members", challengeId], type: "active" }),
           qc.refetchQueries({
             queryKey: ["challenge-outgoing-invitation", challengeId],

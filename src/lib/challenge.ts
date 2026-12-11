@@ -1,6 +1,6 @@
 import { assertCurrentAuthIdentity, captureAuthIdentity, useAuth } from "./auth";
 import { addDays, format, parseISO } from "date-fns";
-import { queryOptions, useQuery, useInfiniteQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery, useInfiniteQuery, CancelledError } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
   ACTIVITY_FIELDS,
@@ -331,14 +331,26 @@ export function hoursLeft(challenge: Challenge, weekNumber: number) {
 }
 
 /** Only challenges the signed-in user is still a member of. Leaving frees them to start a new one. */
-export const myChallengeQueryOptions = (challengeId?: string) =>
-  queryOptions({
-    queryKey: challengeId ? ["challenge", challengeId] : ["challenge"],
+export const myChallengeQueryOptions = (challengeId?: string, userId?: string) => {
+  const revision = captureAuthIdentity();
+  return queryOptions({
+    queryKey: userId
+      ? ["challenge", "account", userId, challengeId ?? null]
+      : challengeId
+        ? ["challenge", challengeId]
+        : ["challenge"],
     staleTime: 5 * 60_000,
-    queryFn: async () => {
+    queryFn: async (context?: { signal?: AbortSignal }) => {
+      const signal = context?.signal;
+      const check = () => assertCurrentAuthIdentity(revision, signal, userId);
+      check();
       // The session lookup is local; RLS still authenticates the joined database read.
-      const { data: auth } = await supabase.auth.getSession();
+      const { data: auth, error: sessionError } = await supabase.auth.getSession();
+      check();
+      if (sessionError) throw sessionError;
       const uid = auth.session?.user.id;
+      if (userId && uid !== userId) throw new CancelledError();
+      assertCurrentAuthIdentity(revision, signal, userId ?? uid);
       if (!uid) return null;
       let query = supabase
         .from("challenge_members")
@@ -347,19 +359,21 @@ export const myChallengeQueryOptions = (challengeId?: string) =>
         )
         .eq("user_id", uid);
       if (challengeId) query = query.eq("challenge_id", challengeId);
-      const { data, error } = await query
-        .order("joined_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      let request = query.order("joined_at", { ascending: false }).limit(1);
+      if (signal) request = request.abortSignal(signal);
+      const { data, error } = await request.maybeSingle();
+      check();
       if (error) throw error;
       const joined = (data as unknown as { challenges?: Challenge | Challenge[] } | null)
         ?.challenges;
       return (Array.isArray(joined) ? joined[0] : joined) ?? null;
     },
   });
+};
 
 export function useMyChallenge(challengeId?: string) {
-  return useQuery(myChallengeQueryOptions(challengeId));
+  const { user } = useAuth();
+  return useQuery({ ...myChallengeQueryOptions(challengeId, user?.id), enabled: !!user });
 }
 
 /** Removes the signed-in user from a challenge. Their logged activities stay in the record. */

@@ -54,6 +54,7 @@ import { Route as AuthenticatedBulkMealsAddRouteImport } from './routes/_authent
 import { Route as AuthenticatedBulkMealsHistoryRouteImport } from './routes/_authenticated/bulk/meals_.history'
 import { Route as AuthenticatedBulkMealsMoreRouteImport } from './routes/_authenticated/bulk/meals_.more'
 import { Route as AuthenticatedBulkMealsPresetsRouteImport } from './routes/_authenticated/bulk/meals_.presets'
+import { Route as AuthenticatedBulkProgressAchievementsRouteImport } from './routes/_authenticated/bulk/progress_.achievements'
 import { Route as AuthenticatedBulkProgressBodyRouteImport } from './routes/_authenticated/bulk/progress_.body'
 import { Route as AuthenticatedBulkProgressEnduranceRouteImport } from './routes/_authenticated/bulk/progress_.endurance'
 import { Route as AuthenticatedBulkProgressPhotosRouteImport } from './routes/_authenticated/bulk/progress_.photos'
@@ -325,6 +326,12 @@ const AuthenticatedBulkMealsPresetsRoute =
     path: '/meals/presets',
     getParentRoute: () => AuthenticatedBulkRouteRoute,
   } as any)
+const AuthenticatedBulkProgressAchievementsRoute =
+  AuthenticatedBulkProgressAchievementsRouteImport.update({
+    id: '/progress_/achievements',
+    path: '/progress/achievements',
+    getParentRoute: () => AuthenticatedBulkRouteRoute,
+  } as any)
 const AuthenticatedBulkProgressBodyRoute =
   AuthenticatedBulkProgressBodyRouteImport.update({
     id: '/progress_/body',
@@ -479,6 +486,7 @@ export interface FileRoutesByFullPath {
   '/bulk/meals/history': typeof AuthenticatedBulkMealsHistoryRoute
   '/bulk/meals/more': typeof AuthenticatedBulkMealsMoreRoute
   '/bulk/meals/presets': typeof AuthenticatedBulkMealsPresetsRoute
+  '/bulk/progress/achievements': typeof AuthenticatedBulkProgressAchievementsRoute
   '/bulk/progress/body': typeof AuthenticatedBulkProgressBodyRoute
   '/bulk/progress/endurance': typeof AuthenticatedBulkProgressEnduranceRoute
   '/bulk/progress/photos': typeof AuthenticatedBulkProgressPhotosRoute
@@ -542,6 +550,7 @@ export interface FileRoutesByTo {
   '/bulk/meals/history': typeof AuthenticatedBulkMealsHistoryRoute
   '/bulk/meals/more': typeof AuthenticatedBulkMealsMoreRoute
   '/bulk/meals/presets': typeof AuthenticatedBulkMealsPresetsRoute
+  '/bulk/progress/achievements': typeof AuthenticatedBulkProgressAchievementsRoute
   '/bulk/progress/body': typeof AuthenticatedBulkProgressBodyRoute
   '/bulk/progress/endurance': typeof AuthenticatedBulkProgressEnduranceRoute
   '/bulk/progress/photos': typeof AuthenticatedBulkProgressPhotosRoute
@@ -608,6 +617,7 @@ export interface FileRoutesById {
   '/_authenticated/bulk/meals_/history': typeof AuthenticatedBulkMealsHistoryRoute
   '/_authenticated/bulk/meals_/more': typeof AuthenticatedBulkMealsMoreRoute
   '/_authenticated/bulk/meals_/presets': typeof AuthenticatedBulkMealsPresetsRoute
+  '/_authenticated/bulk/progress_/achievements': typeof AuthenticatedBulkProgressAchievementsRoute
   '/_authenticated/bulk/progress_/body': typeof AuthenticatedBulkProgressBodyRoute
   '/_authenticated/bulk/progress_/endurance': typeof AuthenticatedBulkProgressEnduranceRoute
   '/_authenticated/bulk/progress_/photos': typeof AuthenticatedBulkProgressPhotosRoute
@@ -674,6 +684,7 @@ export interface FileRouteTypes {
     | '/bulk/meals/history'
     | '/bulk/meals/more'
     | '/bulk/meals/presets'
+    | '/bulk/progress/achievements'
     | '/bulk/progress/body'
     | '/bulk/progress/endurance'
     | '/bulk/progress/photos'
@@ -737,6 +748,7 @@ export interface FileRouteTypes {
     | '/bulk/meals/history'
     | '/bulk/meals/more'
     | '/bulk/meals/presets'
+    | '/bulk/progress/achievements'
     | '/bulk/progress/body'
     | '/bulk/progress/endurance'
     | '/bulk/progress/photos'
@@ -802,6 +814,7 @@ export interface FileRouteTypes {
     | '/_authenticated/bulk/meals_/history'
     | '/_authenticated/bulk/meals_/more'
     | '/_authenticated/bulk/meals_/presets'
+    | '/_authenticated/bulk/progress_/achievements'
     | '/_authenticated/bulk/progress_/body'
     | '/_authenticated/bulk/progress_/endurance'
     | '/_authenticated/bulk/progress_/photos'
@@ -1145,6 +1158,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedBulkMealsPresetsRouteImport
       parentRoute: typeof AuthenticatedBulkRouteRoute
     }
+    '/_authenticated/bulk/progress_/achievements': {
+      id: '/_authenticated/bulk/progress_/achievements'
+      path: '/progress/achievements'
+      fullPath: '/bulk/progress/achievements'
+      preLoaderRoute: typeof AuthenticatedBulkProgressAchievementsRouteImport
+      parentRoute: typeof AuthenticatedBulkRouteRoute
+    }
     '/_authenticated/bulk/progress_/body': {
       id: '/_authenticated/bulk/progress_/body'
       path: '/progress/body'
@@ -1291,6 +1311,7 @@ interface AuthenticatedBulkRouteRouteChildren {
   AuthenticatedBulkMealsHistoryRoute: typeof AuthenticatedBulkMealsHistoryRoute
   AuthenticatedBulkMealsMoreRoute: typeof AuthenticatedBulkMealsMoreRoute
   AuthenticatedBulkMealsPresetsRoute: typeof AuthenticatedBulkMealsPresetsRoute
+  AuthenticatedBulkProgressAchievementsRoute: typeof AuthenticatedBulkProgressAchievementsRoute
   AuthenticatedBulkProgressBodyRoute: typeof AuthenticatedBulkProgressBodyRoute
   AuthenticatedBulkProgressEnduranceRoute: typeof AuthenticatedBulkProgressEnduranceRoute
   AuthenticatedBulkProgressPhotosRoute: typeof AuthenticatedBulkProgressPhotosRoute
@@ -1323,6 +1344,8 @@ const AuthenticatedBulkRouteRouteChildren: AuthenticatedBulkRouteRouteChildren =
     AuthenticatedBulkMealsHistoryRoute: AuthenticatedBulkMealsHistoryRoute,
     AuthenticatedBulkMealsMoreRoute: AuthenticatedBulkMealsMoreRoute,
     AuthenticatedBulkMealsPresetsRoute: AuthenticatedBulkMealsPresetsRoute,
+    AuthenticatedBulkProgressAchievementsRoute:
+      AuthenticatedBulkProgressAchievementsRoute,
     AuthenticatedBulkProgressBodyRoute: AuthenticatedBulkProgressBodyRoute,
     AuthenticatedBulkProgressEnduranceRoute:
       AuthenticatedBulkProgressEnduranceRoute,

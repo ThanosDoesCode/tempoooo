@@ -217,6 +217,11 @@ function OwnProgress({ data }: { data: AppData }) {
 
       <div className="mt-3 rounded-[20px] bg-card px-4">
         <ProgressRow
+          to="/bulk/progress/achievements"
+          label="Achievements"
+          hint="Private milestones"
+        />
+        <ProgressRow
           to="/bulk/check-in"
           label="Weekly review"
           hint={`${fmt0(data.targets.calories)} kcal`}
