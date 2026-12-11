@@ -2,3 +2,6 @@
 // No DEV, query-string, localStorage or missing-backend fallback enables this.
 export const communityLeaderboardEnabled =
   import.meta.env.VITE_COMMUNITY_LEADERBOARD_ENABLED === "true";
+
+// Separate opt-in: enable only after reviewed workout publication/backend deployment.
+export const communityFeedEnabled = import.meta.env.VITE_COMMUNITY_FEED_ENABLED === "true";

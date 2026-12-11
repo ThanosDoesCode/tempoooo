@@ -18,6 +18,7 @@ import {
   type CommunityPerson,
 } from "@/lib/community-query";
 import { MainPageHeader } from "./MainPageHeader";
+import { CommunityActivityFeed } from "./CommunityActivityFeed";
 import { CommunityLeaderboard } from "./CommunityLeaderboard";
 import { HistoryBackLink } from "./HistoryBackLink";
 import { DataError } from "./ui-kit";
@@ -498,6 +499,7 @@ export function CommunityPage({
             ) : (
               <>
                 <CommunityLeaderboard />
+                <CommunityActivityFeed />
                 <CommunityListSection kind="incoming" title="Friend requests" />
                 <CommunityListSection kind="friends" title="Friends" />
                 <CommunityListSection kind="outgoing" title="Sent requests" />

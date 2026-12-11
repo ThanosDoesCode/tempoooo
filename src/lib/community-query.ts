@@ -21,6 +21,8 @@ export type CommunityList = "incoming" | "outgoing" | "friends" | "blocked";
 export type CommunityAction =
   "send" | "accept" | "decline" | "cancel" | "remove" | "block" | "unblock";
 export const communityKey = (userId: string | undefined) => ["community", userId] as const;
+export const communityFeedKey = (userId: string | undefined) =>
+  [...communityKey(userId), "feed"] as const;
 export const communityLeaderboardKey = (userId: string | undefined) =>
   [...communityKey(userId), "leaderboard"] as const;
 const privacyKey = (userId: string | undefined) => [...communityKey(userId), "privacy-pending"];
@@ -65,7 +67,12 @@ export async function clearCommunityLeaderboard(client: QueryClient, userId: str
   let accounts = revisions.get(client);
   if (!accounts) revisions.set(client, (accounts = new Map()));
   accounts.set(userId, (accounts.get(userId) ?? 0) + 1);
-  const filters = { queryKey: communityLeaderboardKey(userId) };
+  const filters = {
+    predicate: (query: { queryKey: readonly unknown[] }) =>
+      query.queryKey[0] === "community" &&
+      query.queryKey[1] === userId &&
+      (query.queryKey[2] === "leaderboard" || query.queryKey[2] === "feed"),
+  };
   const cancelled = client.cancelQueries(filters, { silent: true });
   // removeQueries alone can leave active observers holding their previous data.
   // reset() clears those observers without starting a read during the relationship mutation.
@@ -92,7 +99,10 @@ export async function withCommunityLeaderboardChange<T>(
     // Clear again even on timeout: the relationship may have committed server-side.
     await clearCommunityLeaderboard(client, userId);
     client.setQueryData<number>(privacyKey(userId), (count = 0) => Math.max(0, count - 1));
-    await client.invalidateQueries({ queryKey: communityLeaderboardKey(userId) });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: communityLeaderboardKey(userId) }),
+      client.invalidateQueries({ queryKey: communityFeedKey(userId) }),
+    ]);
   }
 }
 const readPolicy = { staleTime: 30_000, retry: shouldRetryRead, retryDelay: readRetryDelay };

@@ -219,6 +219,7 @@ function actionsFixture(state = "none", props = {}) {
       "./ui/tabs": {},
       "./MainPageHeader": { MainPageHeader: "MainPageHeader" },
       "./CommunityLeaderboard": { CommunityLeaderboard: () => null },
+      "./CommunityActivityFeed": { CommunityActivityFeed: () => null },
       "./HistoryBackLink": { HistoryBackLink: "HistoryBackLink" },
       "./ui-kit": { DataError: "DataError" },
     },
@@ -354,6 +355,7 @@ function markup(exportName, props = {}, options = {}) {
     },
     "./MainPageHeader": { MainPageHeader: ({ title }) => React.createElement("h1", {}, title) },
     "./CommunityLeaderboard": { CommunityLeaderboard: () => null },
+    "./CommunityActivityFeed": { CommunityActivityFeed: () => null },
     "./HistoryBackLink": { HistoryBackLink: () => React.createElement("a", {}, "Community") },
     "./ui-kit": {
       DataError: ({ message }) => React.createElement("p", { role: "alert" }, message),
