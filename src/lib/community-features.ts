@@ -5,3 +5,7 @@ export const communityLeaderboardEnabled =
 
 // Separate opt-in: enable only after reviewed workout publication/backend deployment.
 export const communityFeedEnabled = import.meta.env.VITE_COMMUNITY_FEED_ENABLED === "true";
+
+// Independent capability: old clients keep the workout-only contract until backend approval.
+export const communityRunRideEnabled =
+  communityFeedEnabled && import.meta.env.VITE_COMMUNITY_RUN_RIDE_ENABLED === "true";

@@ -13,8 +13,9 @@ import {
   setCommunityFlame,
   communityPublicationTime,
   communityActivityDate,
-  communityWorkoutDuration,
-  type CommunityWorkoutEvent,
+  communityEventTitle,
+  communityEventMetrics,
+  type CommunityFeedEvent,
 } from "@/lib/community-feed";
 const button =
   "min-h-11 rounded-xl px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
@@ -44,7 +45,7 @@ export function CommunityActivityFeedLive({ userId }: { userId: string }) {
   const locks = useRef(new Set<string>());
   const [busy, setBusy] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const react = async (event: CommunityWorkoutEvent) => {
+  const react = async (event: CommunityFeedEvent) => {
     if (
       locks.current.size ||
       mutation.data ||
@@ -100,7 +101,7 @@ export function CommunityActivityFeedPanel({
   onRetry,
   onMore,
 }: {
-  events: CommunityWorkoutEvent[];
+  events: CommunityFeedEvent[];
   userId: string;
   loading?: boolean;
   paused?: boolean;
@@ -109,7 +110,7 @@ export function CommunityActivityFeedPanel({
   busy?: string[];
   fetching?: boolean;
   hasNextPage?: boolean;
-  onFlame: (event: CommunityWorkoutEvent) => void;
+  onFlame: (event: CommunityFeedEvent) => void;
   onRetry: () => void;
   onMore: () => void;
 }) {
@@ -159,12 +160,12 @@ export function CommunityActivityFeedPanel({
                         ? `@${event.username}`
                         : "Tempo user"}
                   </p>
-                  <p className="mt-1 text-[15px] font-medium">Completed a workout</p>
+                  <p className="mt-1 text-[15px] font-medium">{communityEventTitle(event)}</p>
                   <p className="mt-1 break-words text-sm text-muted-foreground">
                     <time dateTime={event.activity_date}>
                       {communityActivityDate(event.activity_date)}
                     </time>{" "}
-                    · {communityWorkoutDuration(event.duration_seconds)}
+                    · {communityEventMetrics(event)}
                   </p>
                   <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
                     <time
@@ -177,7 +178,7 @@ export function CommunityActivityFeedPanel({
                     <button
                       type="button"
                       aria-pressed={event.has_flame}
-                      aria-label={`${event.has_flame ? "Remove" : "Add"} flame for ${event.username ? `@${event.username}` : "Tempo user"}’s workout`}
+                      aria-label={`${event.has_flame ? "Remove" : "Add"} flame for ${event.username ? `@${event.username}` : "Tempo user"}’s ${event.event_type}`}
                       disabled={busy.length > 0 || fetching}
                       onClick={() => onFlame(event)}
                       className={`${button} inline-flex min-w-11 items-center gap-2 ${event.has_flame ? "bg-primary/10 text-primary" : "bg-elevated text-muted-foreground"}`}
@@ -192,7 +193,7 @@ export function CommunityActivityFeedPanel({
             </ul>
           ) : (
             <p className="text-sm text-muted-foreground">
-              No activity yet. New shared workouts will appear here.
+              No activity yet. New shared activity will appear here.
             </p>
           )}
           <div className="flex flex-wrap gap-2">

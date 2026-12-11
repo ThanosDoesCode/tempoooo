@@ -26,7 +26,7 @@ const event = (extra = {}) => ({
   ...extra,
 });
 const page = (events = [event()], next_cursor = null) => ({ events, next_cursor });
-function fixture(t, enabled = true) {
+function fixture(t, enabled = true, mixed = false) {
   const f = leaderboardFixture(t);
   const calls = [];
   let respond = () => ({ data: page(), error: null });
@@ -46,7 +46,10 @@ function fixture(t, enabled = true) {
           },
         },
       },
-      "./community-features": { communityFeedEnabled: enabled },
+      "./community-features": {
+        communityFeedEnabled: enabled,
+        communityRunRideEnabled: enabled && mixed,
+      },
       "./community-query": f.community,
     },
     { AbortController, Set, Map, WeakMap, Date, Intl },
@@ -677,3 +680,211 @@ test("online pagination keeps the authorized loaded page visible, but paused pag
   next.resolve({ data: page([]), error: null });
   await request;
 });
+
+const logged = (extra = {}) =>
+  event({
+    event_type: "run",
+    occurred_at: null,
+    distance_km: 5.1,
+    duration_seconds: 1560,
+    pace_seconds_per_km: 305.88,
+    speed_kmh: null,
+    ...extra,
+  });
+test("Run/Ride gate requires exact true beneath feed gate for every combination", () => {
+  const code = ts.transpileModule(
+    readFileSync("src/lib/community-features.ts", "utf8").replaceAll("import.meta.env", "env"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+  ).outputText;
+  for (const feed of [undefined, "false", "true"])
+    for (const value of [undefined, "false", "TRUE", "1", true, "true"]) {
+      const ctx = {
+        exports: {},
+        env: { VITE_COMMUNITY_FEED_ENABLED: feed, VITE_COMMUNITY_RUN_RIDE_ENABLED: value },
+      };
+      vm.runInNewContext(code, ctx);
+      assert.equal(ctx.exports.communityRunRideEnabled, feed === "true" && value === "true");
+    }
+});
+test("mixed parser allows only sanitized variants and never invents occurrence timestamps", (t) => {
+  const f = fixture(t, true, true),
+    run = logged(),
+    ride = logged({
+      id: A,
+      event_type: "ride",
+      distance_km: 7.86,
+      pace_seconds_per_km: null,
+      speed_kmh: 18.9,
+    });
+  const parsed = f.api.parseCommunityFeed(
+    page([event(), { ...run, challenge_id: B, evidence: "SECRET", note: "SECRET" }, ride]),
+    true,
+  );
+  assert.deepEqual(clean(parsed), page([event(), run, ride]));
+  assert.doesNotMatch(JSON.stringify(parsed), /SECRET|challenge_id|note/);
+  for (const change of [
+    { occurred_at: event().occurred_at },
+    { distance_km: -1 },
+    { speed_kmh: 20 },
+    { pace_seconds_per_km: Infinity },
+    { duration_seconds: null },
+    { event_type: "strava" },
+    { event_type: "run", distance_km: "5.1" },
+  ])
+    assert.throws(() => f.api.parseCommunityFeed(page([logged(change)]), true));
+  assert.throws(() => f.api.parseCommunityFeed(page([run])));
+});
+test("mixed request uses versioned RPC/key, exact cursors, and raw values", async (t) => {
+  const f = fixture(t, true, true),
+    row = logged({ published_at: "2026-12-10T09:01:00.123456+00:00" });
+  f.respond(() => ({
+    data: page([row], { published_at: row.published_at, id: row.id }),
+    error: null,
+  }));
+  const options = f.options();
+  assert.deepEqual(clean(options.queryKey), ["community", A, "feed", "v2"]);
+  const first = await f.client.fetchInfiniteQuery(options);
+  await f.client.fetchInfiniteQuery({ ...options, initialPageParam: first.pages[0].next_cursor });
+  assert.ok(f.calls.every((c) => c.name === "list_community_activity_events_v2"));
+  assert.equal(f.calls[1].args._before_published_at, row.published_at);
+  assert.equal(first.pages[0].events[0].distance_km, 5.1);
+  assert.equal(f.api.communityFeedEvents([page([row]), page([row])]).length, 1);
+});
+for (const width of [320, 375, 390, 430])
+  test(`mixed run/ride mobile presentation contract ${width}px`, (t) => {
+    const f = fixture(t, true, true),
+      html = panel(f, {
+        events: [
+          logged(),
+          logged({
+            id: A,
+            event_type: "ride",
+            distance_km: 7.86,
+            speed_kmh: 18.9,
+            pace_seconds_per_km: null,
+          }),
+        ],
+      });
+    assert.match(html, /Logged a run/);
+    assert.match(html, /Logged a ride/);
+    assert.match(html, /5.1 km/);
+    assert.match(html, /5:06 min\/km/);
+    assert.match(html, /7.86 km/);
+    assert.match(html, /18.9 km\/h/);
+    assert.match(html, /min-w-0/);
+    assert.match(html, /min-h-11/);
+    assert.match(html, /break-words/);
+    assert.doesNotMatch(html, /Counts as|verified|challenge_id|PRIVATE/);
+  });
+test("missing Run/Ride timing is honest and cannot produce fake metrics", (t) => {
+  const f = fixture(t, true, true),
+    row = logged({ duration_seconds: null, pace_seconds_per_km: null });
+  assert.equal(f.api.parseCommunityFeed(page([row]), true).events[0].duration_seconds, null);
+  const html = panel(f, { events: [row] });
+  assert.match(html, /Time not recorded/);
+  assert.match(html, /Pace unavailable/);
+  assert.doesNotMatch(html, /NaN|Infinity|0 min/);
+});
+for (const change of ["remove", "block", "account", "logout"])
+  test(`mixed and workout cache versions clear together on ${change}`, async (t) => {
+    const f = fixture(t, true, true),
+      pending = deferred();
+    f.client.setQueryData(["community", A, "feed"], { pages: [page()], pageParams: [null] });
+    await f.client.fetchInfiniteQuery(f.options());
+    f.respond(() => pending.promise);
+    const late = f.client.fetchInfiniteQuery(f.options()).catch((e) => e);
+    await tick();
+    if (change === "account" || change === "logout") {
+      f.switchUser(change === "logout" ? null : B);
+      await resetUserScopedQueries(f.client);
+    } else {
+      f.respond(() => ({ data: null, error: { code: "42501" } }));
+      await f.community.withCommunityLeaderboardChange(f.client, A, async () => {});
+    }
+    pending.resolve({ data: page([logged()]), error: null });
+    await late;
+    await tick();
+    assert.equal(f.client.getQueryData(["community", A, "feed"]), undefined);
+    assert.equal(f.client.getQueryData(f.options().queryKey), undefined);
+  });
+test("mixed flame account lock discards overlapping reads and waits for fresh post-acknowledgement state", async (t) => {
+  const f = fixture(t, true, true);
+  f.client.mount();
+  t.after(() => f.client.unmount());
+  f.respond(() => ({ data: page([logged()]), error: null }));
+  const observer = new query.InfiniteQueryObserver(f.client, f.options()),
+    unsubscribe = observer.subscribe(() => {});
+  t.after(unsubscribe);
+  await tick();
+  const stale = deferred(),
+    write = deferred(),
+    fresh = deferred();
+  let ack = false;
+  f.respond((name) =>
+    name === "set_community_flame" ? write.promise : ack ? fresh.promise : stale.promise,
+  );
+  const old = observer.refetch().catch((e) => e);
+  await tick();
+  const mutation = f.api.setCommunityFlame(f.client, A, C, true);
+  await tick();
+  await assert.rejects(f.api.setCommunityFlame(f.client, A, B, true), /wait/);
+  await observer.refetch().catch(() => {});
+  stale.resolve({ data: page([logged()]), error: null });
+  await old;
+  ack = true;
+  write.resolve({ data: true, error: null });
+  await tick();
+  assert.equal(observer.getCurrentResult().data, undefined);
+  fresh.resolve({ data: page([logged({ has_flame: true, flame_count: 3 })]), error: null });
+  await mutation;
+  await tick();
+  assert.equal(observer.getCurrentResult().data.pages[0].events[0].has_flame, true);
+  assert.equal(f.calls.filter((c) => c.name === "set_community_flame").length, 1);
+});
+for (const denial of [false, true])
+  test(`mixed offline/paused recovery requires fresh authorization, denial=${denial}`, async (t) => {
+    const f = fixture(t, true, true);
+    f.client.mount();
+    t.after(() => {
+      f.client.unmount();
+      query.onlineManager.setOnline(true);
+    });
+    f.respond(() => ({ data: page([logged()]), error: null }));
+    const observer = new query.InfiniteQueryObserver(f.client, f.options()),
+      unsubscribe = observer.subscribe(() => {});
+    t.after(unsubscribe);
+    await tick();
+    query.onlineManager.setOnline(false);
+    const paused = observer.refetch().catch((e) => e);
+    await tick();
+    assert.equal(observer.getCurrentResult().fetchStatus, "paused");
+    assert.ok(f.api.communityFeedBlocked(observer.getCurrentResult(), false));
+    await f.api.clearCommunityFeedReads(f.client, A);
+    await paused;
+    assert.equal(observer.getCurrentResult().data, undefined);
+    const fresh = deferred();
+    f.respond(() => fresh.promise);
+    query.onlineManager.setOnline(true);
+    await tick();
+    fresh.resolve(
+      denial
+        ? { data: null, error: { code: "42501" } }
+        : { data: page([logged({ flame_count: 7 })]), error: null },
+    );
+    await tick();
+    if (denial) {
+      assert.equal(observer.getCurrentResult().data, undefined);
+      assert.ok(f.api.communityFeedBlocked(observer.getCurrentResult(), true));
+    } else assert.equal(observer.getCurrentResult().data.pages[0].events[0].flame_count, 7);
+  });
+
+for (const failure of ["PGRST202", "42501"])
+  test(`mixed backend ${failure} clears both protected cache versions`, async (t) => {
+    const f = fixture(t, true, true);
+    await f.client.fetchInfiniteQuery(f.options());
+    f.client.setQueryData(["community", A, "feed"], { pages: [page()], pageParams: [null] });
+    f.respond(() => ({ data: null, error: { code: failure } }));
+    await assert.rejects(f.client.fetchInfiniteQuery(f.options()));
+    assert.equal(f.client.getQueryData(f.options().queryKey), undefined);
+    assert.equal(f.client.getQueryData(["community", A, "feed"]), undefined);
+  });

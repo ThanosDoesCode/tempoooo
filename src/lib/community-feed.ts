@@ -6,7 +6,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { communityFeedEnabled } from "./community-features";
+import { communityFeedEnabled, communityRunRideEnabled } from "./community-features";
 import { communityFeedKey, communityLeaderboardGuard } from "./community-query";
 
 export type CommunityWorkoutEvent = {
@@ -21,16 +21,29 @@ export type CommunityWorkoutEvent = {
   flame_count: number;
   has_flame: boolean;
 };
+export type CommunityRunRideEvent = Omit<
+  CommunityWorkoutEvent,
+  "event_type" | "occurred_at" | "duration_seconds"
+> & {
+  event_type: "run" | "ride";
+  occurred_at: null;
+  duration_seconds: number | null;
+  distance_km: number;
+  pace_seconds_per_km: number | null;
+  speed_kmh: number | null;
+};
+export type CommunityFeedEvent = CommunityWorkoutEvent | CommunityRunRideEvent;
 export type CommunityFeedCursor = { published_at: string; id: string };
 export type CommunityFeedPage = {
-  events: CommunityWorkoutEvent[];
+  events: CommunityFeedEvent[];
   next_cursor: CommunityFeedCursor | null;
 };
 type FeedArgs = { _limit: 20; _before_published_at?: string; _before_id?: string };
 type FlameArgs = { _event: string; _enabled: boolean };
 // Narrow boundary for the reviewed, not-yet-enabled schema; generated types stay untouched.
 const rpc = supabase.rpc.bind(supabase) as unknown as (
-  name: "list_community_activity_events" | "set_community_flame",
+  name:
+    "list_community_activity_events" | "list_community_activity_events_v2" | "set_community_flame",
   args: FeedArgs | FlameArgs,
 ) => { abortSignal(signal: AbortSignal): PromiseLike<{ data: unknown; error: unknown }> };
 const object = (v: unknown): Record<string, unknown> =>
@@ -44,10 +57,11 @@ const instant = (v: unknown): v is string =>
 const integer = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const invalid = () => new Error("Activity could not be verified. Refresh to try again.");
-export function parseCommunityFeed(value: unknown): CommunityFeedPage {
+const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+export function parseCommunityFeed(value: unknown, mixed = false): CommunityFeedPage {
   const page = object(value);
   if (!Array.isArray(page["events"]) || page["events"].length > 20) throw invalid();
-  const events = page["events"].map((value): CommunityWorkoutEvent => {
+  const events = page["events"].map((value): CommunityFeedEvent => {
     const e = object(value);
     if (
       !uuid(e["id"]) ||
@@ -56,30 +70,62 @@ export function parseCommunityFeed(value: unknown): CommunityFeedPage {
         e["username"] === null ||
         (typeof e["username"] === "string" && /^[a-z0-9_]{3,20}$/i.test(e["username"]))
       ) ||
-      e["event_type"] !== "workout" ||
+      !(
+        e["event_type"] === "workout" ||
+        (mixed && (e["event_type"] === "run" || e["event_type"] === "ride"))
+      ) ||
       typeof e["activity_date"] !== "string" ||
       !/^\d{4}-\d{2}-\d{2}$/.test(e["activity_date"]) ||
       !Number.isFinite(Date.parse(e["activity_date"])) ||
       new Date(e["activity_date"]).toISOString().slice(0, 10) !== e["activity_date"] ||
-      !instant(e["occurred_at"]) ||
+      (e["event_type"] === "workout" ? !instant(e["occurred_at"]) : e["occurred_at"] !== null) ||
       !instant(e["published_at"]) ||
-      !integer(e["duration_seconds"]) ||
+      (e["event_type"] === "workout"
+        ? !integer(e["duration_seconds"])
+        : !(
+            e["duration_seconds"] === null ||
+            (integer(e["duration_seconds"]) && e["duration_seconds"] > 0)
+          )) ||
       !integer(e["flame_count"]) ||
       typeof e["has_flame"] !== "boolean"
     )
       throw invalid();
-    // Explicit allowlist: extra fields from a response never enter the protected cache.
-    return {
+    // Explicit allowlist: no private source payload enters either cache version.
+    const common = {
       id: e["id"],
       actor_user_id: e["actor_user_id"],
       username: e["username"],
-      event_type: "workout",
       activity_date: e["activity_date"],
-      occurred_at: e["occurred_at"],
       published_at: e["published_at"],
-      duration_seconds: e["duration_seconds"],
       flame_count: e["flame_count"],
       has_flame: e["has_flame"],
+    };
+    if (e["event_type"] === "workout")
+      return {
+        ...common,
+        event_type: "workout",
+        occurred_at: e["occurred_at"] as string,
+        duration_seconds: e["duration_seconds"] as number,
+      };
+    if (
+      !positive(e["distance_km"]) ||
+      e["distance_km"] > 1000 ||
+      !(e["pace_seconds_per_km"] === null || positive(e["pace_seconds_per_km"])) ||
+      !(e["speed_kmh"] === null || positive(e["speed_kmh"])) ||
+      (e["event_type"] === "run" && e["speed_kmh"] !== null) ||
+      (e["event_type"] === "ride" && e["pace_seconds_per_km"] !== null) ||
+      (e["duration_seconds"] === null &&
+        (e["speed_kmh"] !== null || e["pace_seconds_per_km"] !== null))
+    )
+      throw invalid();
+    return {
+      ...common,
+      event_type: e["event_type"] as "run" | "ride",
+      occurred_at: null,
+      duration_seconds: e["duration_seconds"] as number | null,
+      distance_km: e["distance_km"],
+      pace_seconds_per_km: e["pace_seconds_per_km"] as number | null,
+      speed_kmh: e["speed_kmh"] as number | null,
     };
   });
   let next: CommunityFeedCursor | null = null;
@@ -159,7 +205,9 @@ export function communityFeedOptions(
   privacyPending = false,
 ) {
   return infiniteQueryOptions({
-    queryKey: communityFeedKey(userId),
+    queryKey: communityRunRideEnabled
+      ? [...communityFeedKey(userId), "v2"]
+      : communityFeedKey(userId),
     enabled:
       communityFeedEnabled && !!userId && !privacyPending && !feedFence(client, userId).locked,
     gcTime: 0,
@@ -181,15 +229,20 @@ export function communityFeedOptions(
       };
       check();
       try {
-        const { data, error } = await rpc("list_community_activity_events", {
-          _limit: 20,
-          ...(pageParam
-            ? { _before_published_at: pageParam.published_at, _before_id: pageParam.id }
-            : {}),
-        }).abortSignal(signal);
+        const { data, error } = await rpc(
+          communityRunRideEnabled
+            ? "list_community_activity_events_v2"
+            : "list_community_activity_events",
+          {
+            _limit: 20,
+            ...(pageParam
+              ? { _before_published_at: pageParam.published_at, _before_id: pageParam.id }
+              : {}),
+          },
+        ).abortSignal(signal);
         check();
         if (error) throw error;
-        return parseCommunityFeed(data);
+        return parseCommunityFeed(data, communityRunRideEnabled);
       } catch (error) {
         check();
         forgetCommunityFeed(client, userId);
@@ -259,7 +312,12 @@ export async function setCommunityFlame(
     state.revision++;
     await clearCommunityFeedReads(client, userId);
     check();
-    await client.invalidateQueries({ queryKey: communityFeedKey(userId), refetchType: "none" });
+    await client.invalidateQueries({
+      queryKey: communityRunRideEnabled
+        ? [...communityFeedKey(userId), "v2"]
+        : communityFeedKey(userId),
+      refetchType: "none",
+    });
     throw error;
   } finally {
     state.locked = false;
@@ -287,4 +345,33 @@ export function communityWorkoutDuration(seconds: number) {
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export function communityEventTitle(event: CommunityFeedEvent) {
+  return event.event_type === "workout"
+    ? "Completed a workout"
+    : event.event_type === "run"
+      ? "Logged a run"
+      : "Logged a ride";
+}
+export function communityEventMetrics(event: CommunityFeedEvent) {
+  if (event.event_type === "workout") return communityWorkoutDuration(event.duration_seconds);
+  const distance = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(
+    event.distance_km,
+  );
+  const duration =
+    event.duration_seconds === null
+      ? "Time not recorded"
+      : communityWorkoutDuration(event.duration_seconds);
+  let metric: string;
+  if (event.event_type === "run") {
+    const seconds =
+      event.pace_seconds_per_km === null ? null : Math.round(event.pace_seconds_per_km);
+    metric =
+      seconds === null
+        ? "Pace unavailable"
+        : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} min/km`;
+  } else
+    metric = event.speed_kmh === null ? "Speed unavailable" : `${event.speed_kmh.toFixed(1)} km/h`;
+  return `${distance} km · ${duration} · ${metric}`;
 }

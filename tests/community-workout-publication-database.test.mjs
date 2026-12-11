@@ -456,7 +456,7 @@ test("clients cannot forge admission, receipts, actor identity or source rows; a
     for (const sql of [
       "SELECT private.community_capture_workout_start($1,$2)",
       "INSERT INTO private.community_workout_lifecycles VALUES($1,$2,now(),NULL,NULL)",
-      "INSERT INTO private.community_workout_receipts VALUES($1,$2,gen_random_uuid(),gen_random_uuid())",
+      "INSERT INTO private.community_workout_receipts(workout_session_id,viewer_user_id,relationship_id,request_id) VALUES($1,$2,gen_random_uuid(),gen_random_uuid())",
     ])
       await assert.rejects(as(b.uid, sql, [w, b.profile], role), /permission denied/);
   }

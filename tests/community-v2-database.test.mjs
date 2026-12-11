@@ -100,8 +100,8 @@ async function event(uid, options) {
   );
   await db.query(
     `INSERT INTO private.community_workout_receipts
-    (workout_session_id,viewer_user_id,relationship_id,request_id)
-    SELECT l.workout_session_id,CASE WHEN r.requester_id=$2 THEN r.recipient_id ELSE r.requester_id END,r.id,r.request_id
+    (workout_session_id,viewer_user_id,relationship_id,requester_user_id,request_id)
+    SELECT l.workout_session_id,CASE WHEN r.requester_id=$2 THEN r.recipient_id ELSE r.requester_id END,r.id,r.requester_id,r.request_id
     FROM private.community_workout_lifecycles l JOIN public.community_relationships r
       ON $2 IN (r.requester_id,r.recipient_id)
     WHERE l.workout_session_id=$1 AND r.status='accepted' AND isfinite(r.responded_at)
