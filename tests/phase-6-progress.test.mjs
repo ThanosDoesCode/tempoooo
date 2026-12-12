@@ -6,6 +6,7 @@ import * as progressCore from "../src/lib/progress-model-core.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import vm from "node:vm";
 import ts from "typescript";
@@ -35,7 +36,6 @@ import {
   hasBodyFoodData,
   hasStrengthData,
 } from "../src/lib/progress-sections.ts";
-import * as periods from "../src/lib/progress-period.ts";
 import * as presentationHelpers from "../src/lib/progress-presentation.ts";
 import * as strengthProgressHelpers from "../src/lib/strength-progress.ts";
 import { activityPage, collectActivityPages } from "../src/lib/challenge-activity-data.ts";
@@ -618,11 +618,32 @@ test("weightTrend builds a chronological trailing window ending today (not the f
   assert.equal(trend.latest.date, "2026-10-04");
 });
 
+function progressPeriodsAt(now) {
+  const timestamp = new Date(now).getTime();
+  class FixtureDate extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [timestamp]));
+    }
+
+    static now() {
+      return timestamp;
+    }
+  }
+  // Evaluate the real range helpers in the fixture's clock. Route-only Date overrides would
+  // leave the imported helpers reading the host clock.
+  return presentationComponent(
+    "src/lib/progress-period.ts",
+    { "./calc.ts": calc },
+    { Date: FixtureDate },
+  );
+}
+
 // Execute the actual route/components and availability hook with empty or measured query results.
 // The adapters remain mocked at their boundary; existing pure-math tests cover their calculations.
 async function progressFixture(options = {}) {
   const require = createRequire(import.meta.url);
   const mode = options.mode ?? "public";
+  const periods = progressPeriodsAt(options.now ?? "2026-10-15T12:00:00");
   const q = (data) => ({
     data,
     status: "success",
@@ -1098,6 +1119,97 @@ test("Overview and Strength count all five configured lifts even when only two h
     await fixture.render("src/routes/_authenticated/bulk/progress_.strength.tsx"),
     /0 of 5 tracked lifts improved this period/,
   );
+});
+
+for (const { today, start, before, inside, after, previousStart } of [
+  {
+    today: "2026-03-31",
+    start: "2025-12-31",
+    before: "2025-12-30",
+    inside: "2026-01-01",
+    after: "2026-04-01",
+    previousStart: "2025-09-30",
+  },
+  {
+    today: "2027-05-31",
+    start: "2027-02-28",
+    before: "2027-02-27",
+    inside: "2027-03-01",
+    after: "2027-06-01",
+    previousStart: "2026-11-28",
+  },
+]) {
+  test(`Strength honors both three-month boundaries with a simulated today of ${today}`, async () => {
+    const now = `${today}T12:00:00`;
+    const { DEFAULT_PROGRESS_PERIOD, progressRange, previousProgressRange } =
+      progressPeriodsAt(now);
+    const range = progressRange(DEFAULT_PROGRESS_PERIOD);
+    assert.deepEqual({ ...range }, { start, end: today });
+    assert.deepEqual(
+      { ...previousProgressRange(DEFAULT_PROGRESS_PERIOD) },
+      {
+        start: previousStart,
+        end: before,
+      },
+    );
+
+    const workoutDates = [before, start, inside, today, after];
+    const workoutRecords = workoutDates.map((workoutDate) => ({ workoutDate }));
+    assert.deepEqual(
+      workoutRecords.map(
+        (workout) => strengthProgressHelpers.trainingAdherence([workout], range, null).completed,
+      ),
+      [0, 1, 1, 1, 0],
+    );
+    assert.equal(
+      strengthProgressHelpers.trainingAdherence(
+        [{ workoutDate: after }],
+        progressRange("all"),
+        null,
+      ).completed,
+      0,
+    );
+
+    const fixture = await progressFixture({
+      now,
+      plan: null,
+      targets: { weeklyWorkoutGoal: undefined, trainingDaysPerWeek: undefined },
+      strength: { records: [], workoutRecords, loading: false },
+    });
+    const html = await fixture.render("src/routes/_authenticated/bulk/progress_.strength.tsx");
+    assert.match(html, /3 completed workouts\s*· Last 3 months/);
+  });
+}
+
+test("Progress uses device calendar days at UTC and daylight-saving boundaries", () => {
+  // 23-hour spring day and 25-hour autumn day in LA, plus the same spring instant in Stockholm.
+  // Each child gets its own TZ so unrelated tests keep their original timezone.
+  for (const [zone, instant, localDay, nextMidnight] of [
+    ["America/Los_Angeles", "2026-03-09T06:59:59.999Z", "2026-03-08", "2026-03-09T07:00:00.000Z"],
+    ["America/Los_Angeles", "2026-11-02T07:59:59.999Z", "2026-11-01", "2026-11-02T08:00:00.000Z"],
+    ["Europe/Stockholm", "2026-03-09T06:59:59.999Z", "2026-03-09", "2026-03-09T23:00:00.000Z"],
+  ]) {
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import assert from "node:assert/strict";
+         import { iso } from "./src/lib/calc.ts";
+         import { inProgressRange, progressEndInstant, progressRange } from "./src/lib/progress-period.ts";
+         const [instant, localDay, nextMidnight] = process.argv.slice(1);
+         const range = progressRange("3", iso(new Date(instant)));
+         assert.equal(range.end, localDay);
+         assert.equal(progressEndInstant(range.end), nextMidnight);
+         assert.equal(inProgressRange(instant, range), true);
+         assert.equal(inProgressRange(nextMidnight, range), false);`,
+        instant,
+        localDay,
+        nextMidnight,
+      ],
+      { cwd: new URL("..", import.meta.url), env: { TZ: zone } },
+    );
+  }
 });
 
 test("Overview Body uses the real delta for arrow direction and exposes goal-relative meaning", async () => {
