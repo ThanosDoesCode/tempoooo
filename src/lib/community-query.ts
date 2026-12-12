@@ -23,6 +23,8 @@ export type CommunityAction =
 export const communityKey = (userId: string | undefined) => ["community", userId] as const;
 export const communityFeedKey = (userId: string | undefined) =>
   [...communityKey(userId), "feed"] as const;
+export const communityRecognitionStatusKey = (userId: string) =>
+  [...communityKey(userId), "recognition-status"] as const;
 export const communityLeaderboardKey = (userId: string | undefined) =>
   [...communityKey(userId), "leaderboard"] as const;
 const privacyKey = (userId: string | undefined) => [...communityKey(userId), "privacy-pending"];
@@ -71,7 +73,7 @@ export async function clearCommunityLeaderboard(client: QueryClient, userId: str
     predicate: (query: { queryKey: readonly unknown[] }) =>
       query.queryKey[0] === "community" &&
       query.queryKey[1] === userId &&
-      (query.queryKey[2] === "leaderboard" || query.queryKey[2] === "feed"),
+      ["leaderboard", "feed", "recognition-status"].includes(String(query.queryKey[2])),
   };
   const cancelled = client.cancelQueries(filters, { silent: true });
   // removeQueries alone can leave active observers holding their previous data.
@@ -102,6 +104,7 @@ export async function withCommunityLeaderboardChange<T>(
     await Promise.all([
       client.invalidateQueries({ queryKey: communityLeaderboardKey(userId) }),
       client.invalidateQueries({ queryKey: communityFeedKey(userId) }),
+      client.invalidateQueries({ queryKey: communityRecognitionStatusKey(userId) }),
     ]);
   }
 }

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Dumbbell, Footprints, Bike, CalendarDays, Flame, Trophy } from "lucide-react";
 import { Card } from "./ui-kit";
 import { ACHIEVEMENT_CATEGORIES, type AchievementIcon } from "@/lib/achievement-catalogue";
@@ -22,12 +23,14 @@ export function AchievementCollection({
   sources,
   onRetryStrength,
   onRetryEndurance,
+  shareAction,
 }: {
   items: Achievement[];
   summary: ReturnType<typeof deriveAchievements>["summary"];
   sources: { strength: AchievementSource; endurance: AchievementSource };
   onRetryStrength: () => unknown;
   onRetryEndurance: () => unknown;
+  shareAction?: (achievement: Achievement) => ReactNode;
 }) {
   return (
     <div className="min-w-0 space-y-5">
@@ -53,7 +56,7 @@ export function AchievementCollection({
         )}
         <p className="text-xs text-muted-foreground">
           Derived from recorded history. Corrections, deletions and imports can change these
-          results. Nothing is shared or permanently unlocked.
+          results. Nothing is shared automatically or permanently unlocked.
         </p>
       </Card>
       {ACHIEVEMENT_CATEGORIES.map((category) => {
@@ -124,7 +127,10 @@ export function AchievementCollection({
             )}
             <div className="grid min-w-0 grid-cols-1 gap-3 min-[375px]:grid-cols-2 min-[768px]:grid-cols-3">
               {entries.map((achievement) => (
-                <AchievementCard key={achievement.id} achievement={achievement} />
+                <div key={achievement.id} className="min-w-0 space-y-2">
+                  <AchievementCard achievement={achievement} />
+                  {source.state === "ready" ? shareAction?.(achievement) : null}
+                </div>
               ))}
             </div>
           </section>

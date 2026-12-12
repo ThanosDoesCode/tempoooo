@@ -3,11 +3,21 @@ import {
   infiniteQueryOptions,
   queryOptions,
   onlineManager,
+  timeoutManager,
   type QueryClient,
 } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { communityFeedEnabled, communityRunRideEnabled } from "./community-features";
-import { communityFeedKey, communityLeaderboardGuard } from "./community-query";
+import {
+  communityFeedEnabled,
+  communityRunRideEnabled,
+  communityRecognitionEnabled,
+} from "./community-features";
+import { parseRecognitionClaim } from "./community-recognition-claim";
+import {
+  communityFeedKey,
+  communityLeaderboardGuard,
+  communityRecognitionStatusKey,
+} from "./community-query";
 
 export type CommunityWorkoutEvent = {
   id: string;
@@ -32,18 +42,45 @@ export type CommunityRunRideEvent = Omit<
   pace_seconds_per_km: number | null;
   speed_kmh: number | null;
 };
-export type CommunityFeedEvent = CommunityWorkoutEvent | CommunityRunRideEvent;
+export type CommunityRecognitionEvent = Pick<
+  CommunityWorkoutEvent,
+  "id" | "actor_user_id" | "username" | "published_at" | "flame_count" | "has_flame"
+> & {
+  event_type: "recognition";
+} & (
+    | { disclosure: "generic"; copy: "Shared a fitness milestone" }
+    | {
+        disclosure: "named";
+        code: string;
+        name: string;
+        category: "run" | "ride";
+        threshold: number;
+        unit: "runs" | "rides" | "km";
+        scope: "Recorded in the selected current Challenge";
+      }
+  );
+export type CommunityFeedEvent =
+  CommunityWorkoutEvent | CommunityRunRideEvent | CommunityRecognitionEvent;
 export type CommunityFeedCursor = { published_at: string; id: string };
 export type CommunityFeedPage = {
   events: CommunityFeedEvent[];
   next_cursor: CommunityFeedCursor | null;
 };
-type FeedArgs = { _limit: 20; _before_published_at?: string; _before_id?: string };
+type FeedArgs = {
+  _include_run_ride?: boolean;
+  _include_recognition?: boolean;
+  _limit: 20;
+  _before_published_at?: string;
+  _before_id?: string;
+};
 type FlameArgs = { _event: string; _enabled: boolean };
 // Narrow boundary for the reviewed, not-yet-enabled schema; generated types stay untouched.
 const rpc = supabase.rpc.bind(supabase) as unknown as (
   name:
-    "list_community_activity_events" | "list_community_activity_events_v2" | "set_community_flame",
+    | "list_community_activity_events"
+    | "list_community_activity_events_v2"
+    | "list_community_activity_events_v3"
+    | "set_community_flame",
   args: FeedArgs | FlameArgs,
 ) => { abortSignal(signal: AbortSignal): PromiseLike<{ data: unknown; error: unknown }> };
 const object = (v: unknown): Record<string, unknown> =>
@@ -58,11 +95,40 @@ const integer = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const invalid = () => new Error("Activity could not be verified. Refresh to try again.");
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
-export function parseCommunityFeed(value: unknown, mixed = false): CommunityFeedPage {
+export function parseCommunityFeed(
+  value: unknown,
+  mixed = false,
+  recognition = false,
+): CommunityFeedPage {
   const page = object(value);
   if (!Array.isArray(page["events"]) || page["events"].length > 20) throw invalid();
   const events = page["events"].map((value): CommunityFeedEvent => {
     const e = object(value);
+    if (e["event_type"] === "recognition") {
+      if (
+        !recognition ||
+        !uuid(e["id"]) ||
+        !uuid(e["actor_user_id"]) ||
+        !(
+          e["username"] === null ||
+          (typeof e["username"] === "string" && /^[a-z0-9_]{3,20}$/i.test(e["username"]))
+        ) ||
+        !instant(e["published_at"]) ||
+        !integer(e["flame_count"]) ||
+        typeof e["has_flame"] !== "boolean"
+      )
+        throw invalid();
+      return {
+        id: e["id"],
+        actor_user_id: e["actor_user_id"],
+        username: e["username"],
+        published_at: e["published_at"],
+        flame_count: e["flame_count"],
+        has_flame: e["has_flame"],
+        event_type: "recognition",
+        ...parseRecognitionClaim(e),
+      };
+    }
     if (
       !uuid(e["id"]) ||
       !uuid(e["actor_user_id"]) ||
@@ -182,6 +248,81 @@ export async function clearCommunityFeedReads(client: QueryClient, userId: strin
   await client.cancelQueries(filter, { silent: true, revert: false });
   for (const q of client.getQueryCache().findAll(filter)) q.reset();
 }
+/** Status reads share the same write generation as feed reads; identity checks alone are insufficient. */
+export function communityFeedReadGuard(client: QueryClient, userId: string, signal: AbortSignal) {
+  const identity = communityLeaderboardGuard(client, userId, signal),
+    state = feedFence(client, userId),
+    revision = state.revision;
+  const check = () => {
+    identity();
+    if (!state.reading || state.revision !== revision) throw new CancelledError();
+  };
+  check();
+  return check;
+}
+export async function clearCommunityStatusReads(client: QueryClient, userId: string) {
+  const filter = { queryKey: communityRecognitionStatusKey(userId) };
+  await client.cancelQueries(filter, { silent: true, revert: false });
+  for (const q of client.getQueryCache().findAll(filter)) q.reset();
+}
+/** Bound post-acknowledgement reads: offline/paused retryers must never hold the write lock forever. */
+export async function revalidateCommunityRead(
+  client: QueryClient,
+  userId: string,
+  key: readonly unknown[],
+  read: () => Promise<unknown>,
+) {
+  const check = communityLeaderboardGuard(client, userId, new AbortController().signal);
+  let rejectUnavailable: (error: unknown) => void = () => {};
+  const unavailable = new Promise<never>((_, reject) => {
+    rejectUnavailable = reject;
+  });
+  const inspect = () => {
+    try {
+      check();
+      if (
+        !onlineManager.isOnline() ||
+        client
+          .getQueryCache()
+          .findAll({ queryKey: key })
+          .some((q) => q.state.fetchStatus === "paused")
+      )
+        throw new Error("Revalidation unavailable; reconnect to refresh.");
+    } catch (e) {
+      rejectUnavailable(e);
+    }
+  };
+  const stopOnline = onlineManager.subscribe(inspect),
+    stopCache = client.getQueryCache().subscribe(inspect);
+  const timer = timeoutManager.setTimeout(
+    () => rejectUnavailable(new Error("Revalidation timed out; refresh activity.")),
+    10_000,
+  );
+  try {
+    inspect();
+    await Promise.race([
+      Promise.resolve().then(() => {
+        if (!onlineManager.isOnline()) throw new Error("Reconnect to refresh.");
+        return read();
+      }),
+      unavailable,
+    ]);
+    inspect();
+    check();
+    if (
+      !onlineManager.isOnline() ||
+      client
+        .getQueryCache()
+        .findAll({ queryKey: key })
+        .some((q) => q.state.fetchStatus === "paused")
+    )
+      throw new Error("Reconnect to refresh.");
+  } finally {
+    stopOnline();
+    stopCache();
+    timeoutManager.clearTimeout(timer);
+  }
+}
 export function communityFeedBlocked(
   state: {
     fetchStatus: string;
@@ -199,15 +340,19 @@ export function communityFeedBlocked(
     state.isError
   );
 }
+export const communityFeedVersionKey = (userId: string | undefined) =>
+  communityRecognitionEnabled
+    ? [...communityFeedKey(userId), "v3", { runRide: !!communityRunRideEnabled, recognition: true }]
+    : communityRunRideEnabled
+      ? [...communityFeedKey(userId), "v2"]
+      : communityFeedKey(userId);
 export function communityFeedOptions(
   client: QueryClient,
   userId: string | undefined,
   privacyPending = false,
 ) {
   return infiniteQueryOptions({
-    queryKey: communityRunRideEnabled
-      ? [...communityFeedKey(userId), "v2"]
-      : communityFeedKey(userId),
+    queryKey: communityFeedVersionKey(userId),
     enabled:
       communityFeedEnabled && !!userId && !privacyPending && !feedFence(client, userId).locked,
     gcTime: 0,
@@ -230,11 +375,16 @@ export function communityFeedOptions(
       check();
       try {
         const { data, error } = await rpc(
-          communityRunRideEnabled
-            ? "list_community_activity_events_v2"
-            : "list_community_activity_events",
+          communityRecognitionEnabled
+            ? "list_community_activity_events_v3"
+            : communityRunRideEnabled
+              ? "list_community_activity_events_v2"
+              : "list_community_activity_events",
           {
             _limit: 20,
+            ...(communityRecognitionEnabled
+              ? { _include_run_ride: !!communityRunRideEnabled, _include_recognition: true }
+              : {}),
             ...(pageParam
               ? { _before_published_at: pageParam.published_at, _before_id: pageParam.id }
               : {}),
@@ -242,7 +392,7 @@ export function communityFeedOptions(
         ).abortSignal(signal);
         check();
         if (error) throw error;
-        return parseCommunityFeed(data, communityRunRideEnabled);
+        return parseCommunityFeed(data, communityRunRideEnabled, communityRecognitionEnabled);
       } catch (error) {
         check();
         forgetCommunityFeed(client, userId);
@@ -266,58 +416,66 @@ export function communityFeedOptions(
     },
   });
 }
-export async function setCommunityFlame(
+/** One account-wide boundary for every feed-changing write. Acknowledged writes are never repeated to recover reads. */
+export async function changeCommunityFeed<T>(
   client: QueryClient,
   userId: string,
   eventId: string,
-  enabled: boolean,
-) {
+  write: (signal: AbortSignal, check: () => void) => Promise<T>,
+  onAcknowledged?: (data: T) => void,
+): Promise<{ data: T; refreshFailed: boolean }> {
   if (!communityFeedEnabled) throw new Error("Friends activity is not available yet.");
-  if (!onlineManager.isOnline()) throw new Error("Reconnect before reacting.");
+  if (!onlineManager.isOnline()) throw new Error("Reconnect before sharing or reacting.");
   const controller = new AbortController();
   const check = communityLeaderboardGuard(client, userId, controller.signal);
-  if (!uuid(eventId)) throw invalid();
   const state = feedFence(client, userId);
-  if (state.locked) {
-    if (state.event === eventId) return;
-    throw new Error("Please wait for the current reaction to finish.");
-  }
+  if (state.locked) throw new Error("Please wait for the current action to finish.");
   state.locked = true;
   state.reading = false;
   state.event = eventId;
   state.revision++;
   client.setQueryData(mutationKey(userId), true);
+  let acknowledged: { data: T } | undefined;
   try {
     await clearCommunityFeedReads(client, userId);
+    await clearCommunityStatusReads(client, userId);
     check();
-    const { data, error } = await rpc("set_community_flame", {
-      _event: eventId,
-      _enabled: enabled,
-    }).abortSignal(controller.signal);
+    const data = await write(controller.signal, check);
     check();
-    if (error) throw error;
-    if (data !== enabled) throw invalid();
-    // Stay closed while cancelling reads that focus/mount/manual refetch attempted
-    // during the write. Only a new post-acknowledgement generation may read.
+    acknowledged = { data };
+    onAcknowledged?.(data);
     state.revision++;
     await clearCommunityFeedReads(client, userId);
     check();
-    state.reading = true;
-    // Explicit fetch, including with no active observer: never join a pre-write retryer.
-    await client.fetchInfiniteQuery(communityFeedOptions(client, userId));
+    await clearCommunityStatusReads(client, userId);
     check();
+    state.reading = true;
+    await Promise.all([
+      revalidateCommunityRead(client, userId, communityFeedKey(userId), () =>
+        client.fetchInfiniteQuery(communityFeedOptions(client, userId)),
+      ),
+      revalidateCommunityRead(client, userId, communityRecognitionStatusKey(userId), () =>
+        client.refetchQueries(
+          { queryKey: communityRecognitionStatusKey(userId), type: "active" },
+          { throwOnError: true },
+        ),
+      ),
+    ]);
+    check();
+    return { data, refreshFailed: false };
   } catch (error) {
     check();
     state.reading = false;
     state.revision++;
     await clearCommunityFeedReads(client, userId);
+    await clearCommunityStatusReads(client, userId);
     check();
     await client.invalidateQueries({
-      queryKey: communityRunRideEnabled
-        ? [...communityFeedKey(userId), "v2"]
-        : communityFeedKey(userId),
+      queryKey: communityFeedVersionKey(userId),
       refetchType: "none",
     });
+    check();
+    if (acknowledged) return { ...acknowledged, refreshFailed: true };
     throw error;
   } finally {
     state.locked = false;
@@ -325,6 +483,28 @@ export async function setCommunityFlame(
     state.event = null;
     client.setQueryData(mutationKey(userId), false);
   }
+}
+export async function setCommunityFlame(
+  client: QueryClient,
+  userId: string,
+  eventId: string,
+  enabled: boolean,
+) {
+  if (!uuid(eventId)) throw invalid();
+  // Retain repeated same-event tap semantics; other writes share the same account lock.
+  const state = feedFence(client, userId);
+  if (state.locked && state.event === eventId) return;
+  const result = await changeCommunityFeed(client, userId, eventId, async (signal, check) => {
+    const { data, error } = await rpc("set_community_flame", {
+      _event: eventId,
+      _enabled: enabled,
+    }).abortSignal(signal);
+    check();
+    if (error) throw error;
+    if (data !== enabled) throw invalid();
+    return data;
+  });
+  if (result.refreshFailed) throw new Error("Reaction saved; activity could not be refreshed.");
 }
 export function communityPublicationTime(value: string, now = Date.now()) {
   const minutes = Math.max(0, Math.floor((now - Date.parse(value)) / 60000));
@@ -348,6 +528,8 @@ export function communityWorkoutDuration(seconds: number) {
 }
 
 export function communityEventTitle(event: CommunityFeedEvent) {
+  if (event.event_type === "recognition")
+    return event.disclosure === "generic" ? event.copy : event.name;
   return event.event_type === "workout"
     ? "Completed a workout"
     : event.event_type === "run"
@@ -355,6 +537,10 @@ export function communityEventTitle(event: CommunityFeedEvent) {
       : "Logged a ride";
 }
 export function communityEventMetrics(event: CommunityFeedEvent) {
+  if (event.event_type === "recognition")
+    return event.disclosure === "generic"
+      ? ""
+      : `${event.threshold} ${event.unit} · ${event.scope}`;
   if (event.event_type === "workout") return communityWorkoutDuration(event.duration_seconds);
   const distance = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(
     event.distance_km,

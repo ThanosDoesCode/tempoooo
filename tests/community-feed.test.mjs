@@ -1,3 +1,4 @@
+import { parseRecognitionClaim, recognitionCodes } from "../src/lib/community-recognition-claim.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
@@ -7,10 +8,39 @@ import * as query from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
-import { accountUI, deferred } from "./account-ui-fixture.mjs";
+import { presentationComponent as authoredPresentation } from "./presentation-component-fixture.mjs";
+import { accountUI as authoredAccountUI, deferred } from "./account-ui-fixture.mjs";
 import { A, B, C, leaderboardFixture } from "./community-leaderboard-fixture.mjs";
 import { resetUserScopedQueries } from "../src/lib/query-cancellation.ts";
+const dialogModule = Object.fromEntries(
+  ["Dialog", "DialogContent", "DialogTitle", "DialogDescription"].map((n) => [n, n]),
+);
+const recognitionModule = {
+  withdrawCommunityRecognition: () => {
+    throw new Error("Unexpected recognition write in legacy fixture");
+  },
+};
+const presentationComponent = (file, modules = {}, globals = {}) =>
+  authoredPresentation(
+    file,
+    {
+      "@/components/ui/dialog": dialogModule,
+      "@/lib/community-recognition": recognitionModule,
+      ...modules,
+    },
+    globals,
+  );
+const accountUI = (file, name, modules = {}, ...rest) =>
+  authoredAccountUI(
+    file,
+    name,
+    {
+      "@/components/ui/dialog": dialogModule,
+      "@/lib/community-recognition": recognitionModule,
+      ...modules,
+    },
+    ...rest,
+  );
 const clean = (x) => JSON.parse(JSON.stringify(x));
 const event = (extra = {}) => ({
   id: C,
@@ -51,6 +81,7 @@ function fixture(t, enabled = true, mixed = false) {
         communityRunRideEnabled: enabled && mixed,
       },
       "./community-query": f.community,
+      "./community-recognition-claim": { parseRecognitionClaim, recognitionCodes },
     },
     { AbortController, Set, Map, WeakMap, Date, Intl },
   );
@@ -625,21 +656,21 @@ for (const denied of [true, false])
       { userId: A },
     );
     t.after(() => ui.dispose());
-    assert.equal(ui.render().props.events.length, 1);
+    assert.equal(ui.render().props.children[0].props.events.length, 1);
     query.onlineManager.setOnline(false);
     const pending = f.observer.refetch().catch(() => {});
     await tick();
     await ui.flush();
     await pending;
-    assert.equal(ui.render().props.paused, true);
-    assert.equal(ui.render().props.events.length, 0);
+    assert.equal(ui.render().props.children[0].props.paused, true);
+    assert.equal(ui.render().props.children[0].props.events.length, 0);
     assert.equal(f.observer.getCurrentResult().data, undefined);
     const fresh = deferred();
     f.respond(() => fresh.promise);
     query.onlineManager.setOnline(true);
     await tick();
     await ui.flush();
-    assert.equal(ui.render().props.events.length, 0);
+    assert.equal(ui.render().props.children[0].props.events.length, 0);
     fresh.resolve(
       denied
         ? { data: null, error: { code: "42501" } }
@@ -648,13 +679,13 @@ for (const denied of [true, false])
     await tick();
     await ui.flush();
     if (denied) {
-      assert.equal(ui.render().props.events.length, 0);
-      assert.ok(ui.render().props.error);
+      assert.equal(ui.render().props.children[0].props.events.length, 0);
+      assert.ok(ui.render().props.children[0].props.error);
       f.respond(() => ({ data: page([event({ flame_count: 5 })]), error: null }));
       await f.observer.refetch();
       await ui.flush();
     }
-    assert.equal(ui.render().props.events[0].flame_count, 5);
+    assert.equal(ui.render().props.children[0].props.events[0].flame_count, 5);
   });
 
 test("online pagination keeps the authorized loaded page visible, but paused pagination does not", async (t) => {

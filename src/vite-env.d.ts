@@ -1,5 +1,6 @@
 interface ImportMetaEnv {
   readonly VITE_COMMUNITY_RUN_RIDE_ENABLED: string | undefined;
+  readonly VITE_COMMUNITY_RECOGNITION_ENABLED?: string;
   readonly VITE_COMMUNITY_FEED_ENABLED: string | undefined;
   readonly VITE_COMMUNITY_LEADERBOARD_ENABLED: string | undefined;
   readonly VITE_ONESIGNAL_APP_ID: string | undefined;
