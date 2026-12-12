@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import vm from "node:vm";
 import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
+import { deferred } from "./account-ui-fixture.mjs";
 
 // Execute the actual browser adapter with deterministic browser/provider/auth
 // boundaries. Vite's import.meta.env is replaced only inside this test sandbox.
@@ -24,6 +26,59 @@ const privilegedServer = await readFile(
 const compiled = ts.transpileModule(source.replaceAll("import.meta.env", "__testEnv"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+
+function fixtureClock() {
+  let now = 0;
+  let nextId = 0;
+  const timers = new Map();
+  const setTimeout = (callback, delay = 0) => {
+    const id = ++nextId;
+    timers.set(id, { callback, due: now + delay });
+    return id;
+  };
+  const clearTimeout = (id) => timers.delete(id);
+
+  async function until(ready, description) {
+    for (let step = 0; step < 40; step++) {
+      // Let the promise chain finish before advancing the next scheduled browser timer.
+      // setImmediate yields a Node turn without using elapsed time as an assertion.
+      await eventLoopTurn();
+      if (ready()) return;
+      const next = [...timers].sort(([, a], [, b]) => a.due - b.due)[0];
+      assert.ok(next, `No timer can advance ${description}`);
+      const [id, timer] = next;
+      clearTimeout(id);
+      now = timer.due;
+      timer.callback();
+    }
+    assert.fail(`Timer budget exhausted waiting for ${description}`);
+  }
+
+  async function settle(operation) {
+    let outcome;
+    void operation.then(
+      (value) => {
+        outcome = { ok: true, value };
+      },
+      (error) => {
+        outcome = { ok: false, error };
+      },
+    );
+    await until(() => outcome, "notification operation");
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  }
+
+  return {
+    setTimeout,
+    clearTimeout,
+    now: () => now,
+    pending: () => timers.size,
+    until,
+    settle,
+  };
+}
+
 function browserFixture({
   permission = "granted",
   appId = "app-id",
@@ -35,13 +90,13 @@ function browserFixture({
   initFailureMessage = "temporary init failure",
   accountEnabled: initialAccountEnabled = false,
   optedIn = false,
-  optInDelay = false,
   optInFailures: initialOptInFailures = 0,
   registerFailures: initialRegisterFailures = 0,
   beforeRegistration,
   registrationResponse,
 } = {}) {
   const calls = [];
+  const clock = fixtureClock();
   const diagnostics = [];
   const storage = new Map(saved ? [["challenge-push-device", JSON.stringify(saved)]] : []);
   let authListener;
@@ -53,6 +108,7 @@ function browserFixture({
   let optInFailures = initialOptInFailures;
   let uid = "user-a";
   const listeners = new Set();
+  const emitSubscriptionChange = () => listeners.forEach((listener) => listener());
   const focusListeners = new Set();
   const sdk = {
     async init(options) {
@@ -78,17 +134,13 @@ function browserFixture({
             optInFailures -= 1;
             throw new Error("temporary opt-in failure");
           }
-          const complete = () => {
-            this.optedIn = true;
-            for (const listener of listeners) listener();
-          };
-          if (optInDelay) setTimeout(complete, 1);
-          else complete();
+          this.optedIn = true;
+          emitSubscriptionChange();
         },
         async optOut() {
           calls.push(["optOut"]);
           this.optedIn = false;
-          for (const listener of listeners) listener();
+          emitSubscriptionChange();
         },
         addEventListener(_event, listener) {
           listeners.add(listener);
@@ -196,8 +248,13 @@ function browserFixture({
         diagnostics.push(message);
       },
     },
-    setTimeout: (callback, delay) => setTimeout(callback, Math.min(delay ?? 0, 2)),
-    clearTimeout,
+    Date: class extends Date {
+      static now() {
+        return clock.now();
+      }
+    },
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
@@ -222,8 +279,8 @@ function browserFixture({
       isSecureContext: true,
       Notification: {},
       PushManager: {},
-      setTimeout: (callback, delay) => setTimeout(callback, Math.min(delay ?? 0, 2)),
-      clearTimeout,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
       matchMedia: () => ({ matches: false }),
     },
     document: {
@@ -246,6 +303,7 @@ function browserFixture({
   vm.runInNewContext(compiled, context);
   return {
     api: context.exports,
+    clock,
     calls,
     diagnostics,
     sdk,
@@ -254,9 +312,11 @@ function browserFixture({
     fail: () => {
       failure = true;
     },
-    failRegistration: () => {
-      registerFailures = 99;
+    setRegistrationFailures: (count) => {
+      registerFailures = count;
     },
+    emitSubscriptionChange,
+    subscriptionListeners: () => listeners.size,
     recoverSdkScript: () => {
       scriptFailures = 0;
     },
@@ -288,13 +348,13 @@ test("opening Challenge initializes without permission prompts or opt-in", async
 });
 test("a transient SDK script failure retries without reloading the PWA", async () => {
   const f = browserFixture({ scriptFailures: 1 });
-  await f.api.prepareChallengePush("user-a");
+  await f.clock.settle(f.api.prepareChallengePush("user-a"));
   assert.equal(f.calls.filter(([name]) => name === "script").length, 2);
   assert.equal(f.calls.filter(([name]) => name === "init").length, 1);
 });
 test("a transient SDK init failure reuses the loaded SDK and recovers", async () => {
   const f = browserFixture({ initFailures: 1 });
-  await f.api.prepareChallengePush("user-a");
+  await f.clock.settle(f.api.prepareChallengePush("user-a"));
   assert.equal(f.calls.filter(([name]) => name === "script").length, 1);
   assert.equal(f.calls.filter(([name]) => name === "init").length, 2);
   assert.deepEqual(JSON.parse(f.diagnostics[0]), {
@@ -309,7 +369,7 @@ test("init diagnostics redact identifiers and credential-like values", async () 
     initFailureMessage:
       "init rejected token=private-token user_id=11111111-1111-4111-8111-111111111111",
   });
-  await f.api.prepareChallengePush("user-a");
+  await f.clock.settle(f.api.prepareChallengePush("user-a"));
   const diagnostic = JSON.parse(f.diagnostics[0]);
   assert.equal(diagnostic.phase, "onesignal_init");
   assert.equal(diagnostic.error_message, "init rejected token=[redacted] user_id=[redacted]");
@@ -317,7 +377,10 @@ test("init diagnostics redact identifiers and credential-like values", async () 
 });
 test("manual notification retry can recover after the bounded SDK attempts are exhausted", async () => {
   const f = browserFixture({ scriptFailures: 3 });
-  await assert.rejects(f.api.prepareChallengePush("user-a"), /temporarily unavailable/);
+  await assert.rejects(
+    f.clock.settle(f.api.prepareChallengePush("user-a")),
+    /temporarily unavailable/,
+  );
   f.recoverSdkScript();
   await f.api.prepareChallengePush("user-a");
   assert.equal(f.calls.filter(([name]) => name === "script").length, 4);
@@ -349,7 +412,10 @@ test("permission denial never enables or registers a subscription", async () => 
 test("registration failure never reports success, and retains a marker for safe sign-out", async () => {
   const f = browserFixture({ registerFailures: 8 });
   await f.api.prepareChallengePush("user-a");
-  await assert.rejects(f.api.enableChallengePush(f.sdk, "user-a"), /Could not update/);
+  await assert.rejects(
+    f.clock.settle(f.api.enableChallengePush(f.sdk, "user-a")),
+    /Could not update/,
+  );
   assert.ok(f.storage.has("challenge-push-device"));
   f.fail();
   await assert.rejects(f.api.detachChallengePush(), /Could not update/);
@@ -466,15 +532,16 @@ test("INITIAL_SESSION on PWA reopen reconciles once and later same-user auth eve
   const f = browserFixture({ accountEnabled: true, optedIn: true });
   f.api.watchChallengePushSession();
   f.emitAuth("INITIAL_SESSION", "user-a");
-  await new Promise((resolve) => setTimeout(resolve, 20));
   const registrations = () =>
     f.calls.filter(([name, body]) => name === "endpoint" && body.action === "register").length;
+  await f.clock.until(() => registrations() === 1, "initial session registration");
   const initialRegistrations = registrations();
   assert.equal(initialRegistrations, 1);
   f.emitAuth("TOKEN_REFRESHED", "user-a");
   f.emitAuth("USER_UPDATED", "user-a");
   f.emitAuth("SIGNED_IN", "user-a");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await eventLoopTurn();
+  assert.equal(f.clock.pending(), 0);
   assert.equal(registrations(), initialRegistrations);
   assert.ok(
     f.calls
@@ -548,7 +615,7 @@ test("default and denied permissions remain distinct and never auto-register", a
 test("background synchronization keeps the existing bounded retry and can recover", async () => {
   const f = browserFixture({ accountEnabled: true, optedIn: true, registerFailures: 8 });
   await assert.rejects(
-    f.api.reconcileChallengePush("user-a", { force: true }),
+    f.clock.settle(f.api.reconcileChallengePush("user-a", { force: true })),
     /Could not update notifications\. Please retry in a moment\./,
   );
   assert.equal(
@@ -675,17 +742,17 @@ async function notificationCard(fixture, interactive = false) {
   }
   render();
   const cleanup = effect();
-  // Wait for the actual card state instead of assuming loaded CI timers finish in 30ms.
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const tree = render();
-    const html = interactive ? renderToStaticMarkup(tree) : tree;
-    if (!html.includes("Checking…")) break;
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  const html = () => (interactive ? renderToStaticMarkup(render()) : render());
+  try {
+    await fixture.clock.until(() => !html().includes("Checking…"), "initial card state");
+    if (interactive) return { render, html, cleanup };
+    const markup = html();
+    cleanup();
+    return markup;
+  } catch (error) {
+    cleanup();
+    throw error;
   }
-  if (interactive) return { render, cleanup };
-  const html = render();
-  cleanup();
-  return html;
 }
 
 test("iPhone Home Screen default permission is ready/off, with Enable and no automatic permission request", async () => {
@@ -785,7 +852,7 @@ test("On -> account-wide Disable -> Enable once retries propagation internally a
   await f.api.disableChallengePush(f.sdk);
   assert.equal(f.accountEnabled(), false);
   assert.equal(f.sdk.User.PushSubscription.optedIn, false);
-  await f.api.enableChallengePush(f.sdk, "user-a");
+  await f.clock.settle(f.api.enableChallengePush(f.sdk, "user-a"));
   assert.equal(f.accountEnabled(), true);
   assert.equal(await f.api.pushIsEnabled(f.sdk), true);
   assert.equal(
@@ -806,9 +873,11 @@ test("unsuccessful explicit activation is bounded, remains Off and returns a not
   const f = browserFixture({ registerPendingResponses: 99 });
   await f.api.prepareChallengePush("user-a");
   await assert.rejects(
-    f.api.enableChallengePush(f.sdk, "user-a"),
+    f.clock.settle(f.api.enableChallengePush(f.sdk, "user-a")),
     /Could not update notifications/,
   );
+  assert.equal(f.clock.now(), 7 * 1500);
+  assert.equal(f.clock.pending(), 0);
   assert.equal(
     f.calls.filter(([action, body]) => action === "endpoint" && body.action === "register").length,
     8,
@@ -821,16 +890,14 @@ test("account switching during activation retry never registers the next account
   const f = browserFixture({ registerPendingResponses: 99 });
   await f.api.prepareChallengePush("user-a");
   const enabling = f.api.enableChallengePush(f.sdk, "user-a");
-  await new Promise((resolve) => setTimeout(resolve, 1));
-  const before = f.calls.filter(
-    ([action, body]) => action === "endpoint" && body.action === "register",
-  ).length;
+  const attempts = () =>
+    f.calls.filter(([action, body]) => action === "endpoint" && body.action === "register").length;
+  await eventLoopTurn();
+  assert.equal(attempts(), 1);
+  assert.equal(f.clock.pending(), 1); // The next registration attempt is queued.
   f.switchUser("user-b");
-  await assert.rejects(enabling, /account changed/);
-  assert.equal(
-    f.calls.filter(([action, body]) => action === "endpoint" && body.action === "register").length,
-    before,
-  );
+  await assert.rejects(f.clock.settle(enabling), /account changed/);
+  assert.equal(attempts(), 1);
   assert.equal(f.accountEnabled(), false);
 });
 
@@ -841,14 +908,6 @@ function findButton(tree, label) {
   return findButton(tree.props?.children, label);
 }
 
-async function until(assertion) {
-  for (let attempt = 0; attempt < 60; attempt++) {
-    if (assertion()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.fail("Notification operation did not finish");
-}
-
 test("Allow on this device prompts once, connects the device and leaves account and categories alone", async () => {
   const f = browserFixture({ permission: "default", requestedPermission: "granted" });
   const card = await notificationCard(f, true);
@@ -856,7 +915,7 @@ test("Allow on this device prompts once, connects the device and leaves account 
     const button = findButton(card.render(), "Allow on this device");
     button.props.onClick();
     button.props.onClick();
-    await until(() => renderToStaticMarkup(card.render()).includes(">Connected<"));
+    await f.clock.until(() => card.html().includes(">Connected<"), "device connection");
     assert.equal(f.calls.filter(([name]) => name === "permission").length, 1);
     assert.equal(f.accountEnabled(), false);
     assert.equal(f.deviceActive(), true);
@@ -872,7 +931,7 @@ test("Allow on this device prompts once, connects the device and leaves account 
 
     f.context.Notification.permission = "denied";
     f.focus();
-    await until(() => renderToStaticMarkup(card.render()).includes(">Permission denied<"));
+    await f.clock.until(() => card.html().includes(">Permission denied<"), "permission change");
     assert.match(renderToStaticMarkup(card.render()), />Not connected</);
     assert.deepEqual(
       f.calls.filter(([name]) => /-write$/.test(name)),
@@ -888,7 +947,7 @@ test("explicit account enable does not prompt or register a device with default 
   const card = await notificationCard(f, true);
   try {
     findButton(card.render(), "Enable Challenge push").props.onClick();
-    await until(() => renderToStaticMarkup(card.render()).includes(">On<"));
+    await f.clock.until(() => card.html().includes(">On<"), "account enable");
     assert.match(renderToStaticMarkup(card.render()), />Not requested</);
     assert.equal(f.deviceActive(), false);
     assert.deepEqual(
@@ -915,38 +974,107 @@ test("account switch during device opt-in does not register for the replacement 
 });
 for (const fails of [false, true]) {
   test(`notification card keeps SDK events local during Disable -> Enable (${fails ? "exhausted" : "recovered"})`, async () => {
-    const f = browserFixture({ accountEnabled: true, optedIn: true });
+    const registration = deferred();
+    const f = browserFixture({
+      accountEnabled: true,
+      optedIn: true,
+      beforeRegistration: (body) =>
+        body.action === "register_device" ? registration.promise : undefined,
+    });
     const card = await notificationCard(f, true);
     try {
-      assert.match(renderToStaticMarkup(card.render()), />On</);
+      assert.match(card.html(), />On</);
       findButton(card.render(), "Disable on all devices").props.onClick();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.match(renderToStaticMarkup(card.render()), />Off</);
-      // Force provider propagation or terminal registration failure, not auth failure.
-      if (fails) f.failRegistration();
+      await f.clock.until(
+        () => card.html().includes(">Off<") && !card.html().includes("Updating…"),
+        "account disable",
+      );
+      assert.equal(f.accountEnabled(), false);
+      assert.equal(f.deviceActive(), false);
+      assert.equal(f.sdk.User.PushSubscription.optedIn, false);
+      f.calls.length = 0;
+      f.setRegistrationFailures(fails ? 8 : 2);
       findButton(card.render(), "Enable Challenge push").props.onClick();
-      const pending = renderToStaticMarkup(card.render());
-      assert.match(pending, /Updating…/);
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      const html = renderToStaticMarkup(card.render());
+      assert.match(card.html(), /Updating…/);
+      await eventLoopTurn();
+      const attempts = () =>
+        f.calls.filter(([name, body]) => name === "endpoint" && body.action === "register_device");
+      assert.equal(attempts().length, 1);
+      assert.equal(f.deviceActive(), false);
+      const beforeEvents = f.calls.length;
+      f.emitSubscriptionChange();
+      f.focus();
+      await eventLoopTurn();
+      assert.equal(f.calls.length, beforeEvents);
+      assert.match(card.html(), /Updating…/);
+      registration.resolve();
+      await f.clock.until(
+        () => !card.html().includes("Updating…"),
+        "account enable and device repair",
+      );
+      const html = card.html();
       assert.match(html, fails ? /Temporarily unavailable/ : />Connected</);
       assert.match(html, />On</); // Account consent is independent of device registration.
       assert.doesNotMatch(html, /restore your Tempo session|Tempo couldn't start/);
+      assert.equal(attempts().length, fails ? 8 : 3);
+      assert.equal(f.clock.now(), (fails ? 7 : 2) * 1500);
+      assert.ok(
+        attempts().every(
+          ([, body]) => body.expected_user === "user-a" && body.expected_generation === "1",
+        ),
+      );
+      assert.equal(f.deviceActive(), !fails);
+      if (fails) {
+        findButton(card.render(), "Retry notifications").props.onClick();
+        await f.clock.until(() => card.html().includes(">Connected<"), "explicit device retry");
+        assert.equal(attempts().length, 9);
+        assert.equal(f.deviceActive(), true);
+      }
+      assert.deepEqual(
+        f.calls.filter(([name]) => name === "account-write").map(([, args]) => args._enabled),
+        [true],
+      );
       assert.equal(
-        f.calls.some(([name]) => name === "permission" || name === "logout"),
+        f.calls.some(
+          ([name]) => name === "permission" || name === "logout" || name === "category-write",
+        ),
         false,
       );
     } finally {
+      registration.resolve();
       card.cleanup();
     }
   });
 }
 
 test("explicit Enable waits for OneSignal optedIn propagation before registration", async () => {
-  const f = browserFixture({ optInDelay: true });
-  await f.api.prepareChallengePush("user-a");
-  await f.api.enableChallengePush(f.sdk, "user-a");
+  const f = browserFixture();
+  const sdk = await f.api.prepareChallengePush("user-a");
+  const subscription = sdk.User.PushSubscription;
+  const acknowledgment = deferred();
+  subscription.optIn = () => {
+    f.calls.push(["optIn"]);
+    return acknowledgment.promise;
+  };
+  const enabling = f.api.enableChallengePush(sdk, "user-a");
+  await eventLoopTurn();
+  assert.equal(f.calls.filter(([action]) => action === "optIn").length, 1);
+  acknowledgment.resolve();
+  await eventLoopTurn();
+  const registrations = () =>
+    f.calls.filter(([name, body]) => name === "endpoint" && body.action === "register");
+  assert.equal(f.subscriptionListeners(), 1);
+  f.emitSubscriptionChange(); // ID is already present, but OneSignal still says opted out.
+  await eventLoopTurn();
+  assert.equal(registrations().length, 0);
+  assert.equal(f.accountEnabled(), false);
+  subscription.optedIn = true;
+  f.emitSubscriptionChange();
+  await f.clock.settle(enabling);
   assert.equal(f.sdk.User.PushSubscription.optedIn, true);
+  assert.equal(registrations().length, 1);
+  assert.equal(f.subscriptionListeners(), 0);
+  assert.equal(f.clock.pending(), 0);
   assert.equal(await f.api.pushIsEnabled(f.sdk), true);
   assert.equal(f.calls.filter(([action]) => action === "optIn").length, 1);
   assert.equal(
@@ -954,13 +1082,60 @@ test("explicit Enable waits for OneSignal optedIn propagation before registratio
     false,
   );
 });
+
+test("opt-in before subscription ID waits, and a late first ID cannot register for a switched account", async () => {
+  const f = browserFixture();
+  const sdk = await f.api.prepareChallengePush("user-a");
+  const subscription = sdk.User.PushSubscription;
+  const id = subscription.id;
+  subscription.id = undefined;
+  const enabling = f.api.enableChallengePush(sdk, "user-a");
+  await eventLoopTurn();
+  assert.equal(subscription.optedIn, true);
+  assert.equal(f.subscriptionListeners(), 1);
+  f.emitSubscriptionChange();
+  await eventLoopTurn();
+  const registrations = () =>
+    f.calls.filter(([name, body]) => name === "endpoint" && body.action === "register");
+  assert.equal(registrations().length, 0);
+  f.switchUser("user-b");
+  subscription.id = id;
+  f.emitSubscriptionChange();
+  await assert.rejects(f.clock.settle(enabling), /account changed/);
+  assert.equal(registrations().length, 0);
+  assert.equal(f.accountEnabled(), false);
+  assert.equal(f.storage.size, 0);
+  assert.equal(f.subscriptionListeners(), 0);
+});
+
+test("subscription propagation timeout rejects late events until a fresh explicit activation", async () => {
+  const f = browserFixture();
+  const sdk = await f.api.prepareChallengePush("user-a");
+  const subscription = sdk.User.PushSubscription;
+  subscription.optIn = async () => {};
+  await assert.rejects(f.clock.settle(f.api.enableChallengePush(sdk, "user-a")), /still pending/);
+  assert.equal(f.clock.now(), 20_000);
+  assert.equal(f.subscriptionListeners(), 0);
+  subscription.optedIn = true;
+  f.emitSubscriptionChange();
+  await eventLoopTurn();
+  const registrations = () =>
+    f.calls.filter(([name, body]) => name === "endpoint" && body.action === "register");
+  assert.equal(registrations().length, 0);
+  assert.equal(f.accountEnabled(), false);
+  await f.api.enableChallengePush(sdk, "user-a");
+  assert.equal(registrations().length, 1);
+  assert.equal(f.accountEnabled(), true);
+});
+
 test("a stalled notification optIn times out inside the card without touching auth", async () => {
   const f = browserFixture();
   f.sdk.User.PushSubscription.optIn = () => new Promise(() => {});
   const card = await notificationCard(f, true);
   try {
     findButton(card.render(), "Connect this device").props.onClick();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await f.clock.until(() => card.html().includes("Temporarily unavailable"), "opt-in timeout");
+    assert.equal(f.clock.now(), 20_000);
     assert.match(renderToStaticMarkup(card.render()), /Temporarily unavailable/);
     assert.doesNotMatch(renderToStaticMarkup(card.render()), /restore your Tempo session/);
     assert.equal(
@@ -996,7 +1171,7 @@ for (const transient of [false, true]) {
     if (transient) await f.api.setChallengePushAccountEnabled("user-a", false, sdk);
     else await f.api.detachChallengePush();
     unblock();
-    await assert.rejects(connecting, /registration was cancelled/);
+    await assert.rejects(f.clock.settle(connecting), /registration was cancelled/);
     const attempts = f.calls.filter(
       ([name, body]) => name === "endpoint" && body.action === "register_device",
     );
@@ -1071,7 +1246,7 @@ test("upgrade-required registration is explained inside the card without changin
   const card = await notificationCard(f, true);
   try {
     findButton(card.render(), "Connect this device").props.onClick();
-    await until(() => renderToStaticMarkup(card.render()).includes("Update Tempo"));
+    await f.clock.until(() => card.html().includes("Update Tempo"), "upgrade-required state");
     assert.match(renderToStaticMarkup(card.render()), /Retry notifications/);
     assert.doesNotMatch(renderToStaticMarkup(card.render()), /restore your Tempo session/);
     assert.equal(
