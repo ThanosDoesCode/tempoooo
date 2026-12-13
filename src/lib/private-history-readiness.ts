@@ -1,12 +1,14 @@
-/** Canonical private queries have no synthetic initialData. Never equate !isLoading with success. */
-export function privateHistoryReadiness(query: {
+type PrivateHistoryQuery = {
   status?: string;
   fetchStatus?: string;
   data?: unknown;
   dataUpdatedAt?: number;
   isPlaceholderData?: boolean;
   error?: unknown;
-}) {
+};
+
+/** Canonical private queries have no synthetic initialData. Never equate !isLoading with success. */
+export function privateHistoryReadiness(query: PrivateHistoryQuery) {
   const validated =
     query.data !== undefined &&
     !query.isPlaceholderData &&
@@ -46,4 +48,21 @@ export function privateHistoryReadiness(query: {
           ? "Loading complete history…"
           : "History is not ready yet. Connect or try again.",
   };
+}
+
+export function progressHistoryReadiness(query: PrivateHistoryQuery, enabled: boolean) {
+  return enabled
+    ? privateHistoryReadiness(query)
+    : {
+        ready: false,
+        state: "disabled" as const,
+        error: null,
+        message: "History is unavailable here.",
+      };
+}
+
+export function privateHistoryTitle(state: ReturnType<typeof progressHistoryReadiness>["state"]) {
+  if (state === "loading") return "Loading progress…";
+  if (state === "offline") return "Offline";
+  return "Progress unavailable";
 }

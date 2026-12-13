@@ -623,7 +623,10 @@ test("Today tab intent never prefetches the legacy snapshot; historical destinat
   tabs.find((node) => node.props.item.tab === "progress").props.onIntent();
   assert.deepEqual(calls, [profile]);
   const refresh = read("src/components/PullToRefresh.tsx");
-  assert.match(refresh, /refetchQueries\(\{ type: "active" \}\)/);
+  assert.match(refresh, /refreshActiveContent\(/);
+  const lifecycle = read("src/lib/pull-to-refresh.ts");
+  assert.match(lifecycle, /type: "active"/);
+  assert.match(lifecycle, /cancelRefetch: false/);
   assert.match(refresh, /const isBulkRoute = pathname.startsWith\("\/bulk\/"\)/);
 });
 

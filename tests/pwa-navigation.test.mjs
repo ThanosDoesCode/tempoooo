@@ -249,7 +249,11 @@ test("refresh revalidates data without a destructive browser reload", async () =
     read("src/components/PullToRefresh.tsx"),
     read("src/routes/__root.tsx"),
   ]);
-  assert.match(source, /refetchQueries\(\{ type: "active" \}\)/);
+  assert.match(source, /refreshActiveContent\(/);
+  assert.match(
+    await read("src/lib/pull-to-refresh.ts"),
+    /query\.fetch\(undefined, \{ cancelRefetch: false \}\)/,
+  );
   assert.match(source, /refreshBulk\(\)/);
   assert.doesNotMatch(source, /router\.invalidate\(\)/);
   assert.match(source, /a, button, input, textarea, select/);

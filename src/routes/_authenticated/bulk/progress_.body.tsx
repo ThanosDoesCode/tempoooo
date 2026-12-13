@@ -11,7 +11,7 @@ import {
 } from "recharts";
 
 import { AppShell } from "@/components/AppShell";
-import { Card } from "@/components/ui-kit";
+import { Card, DataError } from "@/components/ui-kit";
 import {
   ProgressHeader,
   PeriodPicker,
@@ -55,7 +55,23 @@ function BodyPage() {
             <h2 className="text-[13px] font-medium text-muted-foreground">
               Weight · 7-day average
             </h2>
-            {weight.hasData ? (
+            {weight.availability.ready && weight.availability.message ? (
+              <p role="status" className="mt-1 text-sm text-muted-foreground">
+                {weight.availability.message}
+              </p>
+            ) : null}
+            {!weight.availability.ready ? (
+              weight.availability.error ? (
+                <DataError
+                  message={weight.availability.message}
+                  onRetry={() => void weight.refetch()}
+                />
+              ) : (
+                <p role="status" className="mt-1 text-sm text-muted-foreground">
+                  {weight.availability.message}
+                </p>
+              )
+            ) : weight.hasData ? (
               <>
                 <p className="num mt-1.5">
                   <span className="text-[34px] font-semibold tracking-tight">
@@ -137,7 +153,23 @@ function BodyPage() {
             <h2 className="text-[13px] font-medium text-muted-foreground">
               Food · {progressPeriodLabel(period)}
             </h2>
-            {food.loggedDays ? (
+            {food.availability.ready && food.availability.message ? (
+              <p role="status" className="mt-1 text-sm text-muted-foreground">
+                {food.availability.message}
+              </p>
+            ) : null}
+            {!food.availability.ready ? (
+              food.availability.error ? (
+                <DataError
+                  message={food.availability.message}
+                  onRetry={() => void food.refetch()}
+                />
+              ) : (
+                <p role="status" className="mt-1 text-sm text-muted-foreground">
+                  {food.availability.message}
+                </p>
+              )
+            ) : food.loggedDays ? (
               <>
                 <div className="num mt-2 grid grid-cols-2 gap-3">
                   <div>

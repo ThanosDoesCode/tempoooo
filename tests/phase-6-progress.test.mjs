@@ -709,8 +709,14 @@ async function progressFixture(options = {}) {
     },
     "@/lib/progress-model": {
       useProgressMode: () => ({ mode, publicId: mode === "public" ? "owner" : null }),
-      useWeightModel: () => weight,
-      useFoodModel: () => food,
+      useWeightModel: () => ({
+        availability: historyReadiness.privateHistoryReadiness(q([])),
+        ...weight,
+      }),
+      useFoodModel: () => ({
+        availability: historyReadiness.privateHistoryReadiness(q([])),
+        ...food,
+      }),
       useStrengthModel: () => strength,
     },
     "@/lib/calc": calc,
@@ -843,7 +849,7 @@ test("empty enabled public and legacy Overview renders four honest tiles and sta
     assert.equal(tiles.length, 4);
     for (const [index, label] of ["Endurance", "Strength", "Body", "Food"].entries())
       assert.match(tiles[index], new RegExp(label));
-    assert.match(tiles[0], /No data yet.*Log a run or ride/s);
+    assert.match(tiles[0], /No challenge yet.*See endurance progress in a challenge/s);
     assert.match(tiles[1], /0 of 3.*Complete a workout/s);
     assert.match(tiles[2], /Log your first weight/);
     assert.match(tiles[3], /Start logging meals/);
@@ -869,7 +875,7 @@ test("Body/Food retain real values and insight without inventing missing Strengt
     const html = await fixture.render(overviewPath);
     const tiles = tileMarkup(html);
     assert.equal(tiles.length, 4);
-    assert.match(tiles[0], /No data yet.*Log a run or ride/s);
+    assert.match(tiles[0], /No challenge yet.*See endurance progress in a challenge/s);
     assert.match(tiles[1], /0 of 3/);
     assert.match(tiles[2], weight.latestKg != null ? /70.0 kg/ : /Log your first weight/);
     assert.match(tiles[3], /5 of 7/);
@@ -1013,7 +1019,7 @@ test("Today, Progress and Challenge share the safe-area-aware shell inset and 14
   assert.doesNotMatch(html, /<header[^>]*pt-6/);
   const tiles = tileMarkup(html);
   assert.equal(tiles.length, 4);
-  assert.match(tiles[0], /No data yet.*Log a run or ride/s);
+  assert.match(tiles[0], /No challenge yet.*See endurance progress in a challenge/s);
   assert.match(tiles[1], /0 of 3.*Complete a workout/s);
   assert.match(tiles[1], /text-\[11px\] tracking-tight min-\[360px\]:text-\[13px\]/);
   assert.doesNotMatch(tiles[0] + tiles[1], /<svg|Not enough data|build your trends|start tracking/);

@@ -12,7 +12,7 @@ import {
 } from "recharts";
 
 import { AppShell, PageHeader } from "@/components/AppShell";
-import { Card } from "@/components/ui-kit";
+import { Card, DataError } from "@/components/ui-kit";
 import { ProgressChartTooltip } from "@/components/ProgressChartTooltip";
 import { PeriodPicker, ProgressRow } from "@/components/ProgressChrome";
 import { chartAxis, chartTooltip, useProgressPeriod } from "@/lib/progress-view";
@@ -41,10 +41,21 @@ function FoodDetailsPage() {
       <div className="mb-3 flex justify-end">
         <PeriodPicker period={period} onChange={setPeriod} />
       </div>
-      {food.loading ? (
-        <div className="h-48 animate-pulse rounded-[20px] bg-card" aria-label="Loading food" />
+      {!food.availability.ready ? (
+        food.availability.error ? (
+          <DataError message={food.availability.message} onRetry={() => void food.refetch()} />
+        ) : (
+          <p role="status" className="rounded-2xl bg-card p-4 text-sm text-muted-foreground">
+            {food.availability.message}
+          </p>
+        )
       ) : (
         <div className="space-y-3">
+          {food.availability.message ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {food.availability.message}
+            </p>
+          ) : null}
           <Card className="p-[18px]">
             <p className="num">
               <span className="text-[34px] font-semibold tracking-tight">

@@ -2,14 +2,26 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "@tanstack/react-router";
 import { LoaderCircle, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import { refreshBulk } from "@/lib/store";
 import {
   PULL_REFRESH_HOLD_DISTANCE,
   PULL_REFRESH_THRESHOLD,
   pullGesture,
+  refreshActiveContent,
 } from "@/lib/pull-to-refresh";
+import { captureSourceScope } from "@/lib/source-sync";
 
 type PullStatus = "idle" | "pulling" | "refreshing" | "settling";
+const refreshMessages = {
+  refreshed: "Content refreshed",
+  failed: "Refresh failed. Pull down to try again.",
+  offline: "Offline. Reconnect to refresh.",
+  paused: "Refresh paused. Pull down to try again.",
+  pending: "Refresh not yet confirmed. Pull down to check again.",
+  skipped: "Nothing to refresh yet.",
+  obsolete: "",
+};
 
 export function PullToRefresh({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
@@ -17,7 +29,9 @@ export function PullToRefresh({ children }: { children: ReactNode }) {
   const start = useRef<{ x: number; y: number } | null>(null);
   const cancelled = useRef(false);
   const distanceRef = useRef(0);
-  const settleTimer = useRef<number | null>(null);
+  const settleTimer = useRef<{ id: number } | null>(null);
+  const attempt = useRef<AbortController | null>(null);
+  const snapshot = useRef<{ isCurrent: () => boolean; read: Promise<boolean> } | null>(null);
   const statusRef = useRef<PullStatus>("idle");
   const [distance, setDistance] = useState(0);
   const [status, setStatus] = useState<PullStatus>("idle");
@@ -30,25 +44,33 @@ export function PullToRefresh({ children }: { children: ReactNode }) {
     distanceRef.current = next;
     setDistance(next);
   }, []);
+  const clearSettleTimer = useCallback(() => {
+    const timer = settleTimer.current;
+    settleTimer.current = null;
+    if (timer) window.clearTimeout(timer.id);
+  }, []);
   const settle = useCallback(
     (message?: string) => {
-      if (message) setAnnouncement(message);
+      if (message !== undefined) setAnnouncement(message);
       updateStatus("settling");
       updateDistance(0);
-      if (settleTimer.current != null) window.clearTimeout(settleTimer.current);
-      settleTimer.current = window.setTimeout(() => updateStatus("idle"), 220);
+      clearSettleTimer();
+      const timer = {
+        id: window.setTimeout(() => {
+          if (settleTimer.current !== timer) return;
+          settleTimer.current = null;
+          if (statusRef.current === "settling") updateStatus("idle");
+        }, 220),
+      };
+      settleTimer.current = timer;
     },
-    [updateDistance, updateStatus],
-  );
-
-  useEffect(
-    () => () => {
-      if (settleTimer.current != null) window.clearTimeout(settleTimer.current);
-    },
-    [],
+    [clearSettleTimer, updateDistance, updateStatus],
   );
 
   useEffect(() => {
+    updateStatus("idle");
+    updateDistance(0);
+    setAnnouncement("");
     const begin = (event: TouchEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (
@@ -75,6 +97,7 @@ export function PullToRefresh({ children }: { children: ReactNode }) {
         return;
       }
       if (gesture.distance === 0) return;
+      if (statusRef.current === "settling") clearSettleTimer();
       event.preventDefault();
       updateDistance(gesture.distance);
       updateStatus("pulling");
@@ -89,18 +112,44 @@ export function PullToRefresh({ children }: { children: ReactNode }) {
       updateDistance(PULL_REFRESH_HOLD_DISTANCE);
       updateStatus("refreshing");
       setAnnouncement("Refreshing content");
+      const controller = new AbortController();
+      const scope = captureSourceScope(queryClient);
+      attempt.current = controller;
       const isBulkRoute = pathname.startsWith("/bulk/");
-      void Promise.all([
-        queryClient.refetchQueries({ type: "active" }),
-        isBulkRoute ? refreshBulk() : Promise.resolve(),
-      ])
-        .then(() => settle("Content refreshed"))
-        .catch(() => settle("Refresh failed. Pull down to try again."));
+      const readSnapshot = () => {
+        if (snapshot.current?.isCurrent()) return snapshot.current.read;
+        const read = refreshBulk().finally(() => {
+          if (snapshot.current?.read === read) snapshot.current = null;
+        });
+        snapshot.current = { isCurrent: scope.isCurrent, read };
+        return read;
+      };
+      void refreshActiveContent(
+        queryClient,
+        scope.isCurrent,
+        controller.signal,
+        isBulkRoute ? readSnapshot : undefined,
+      ).then((result) => {
+        if (attempt.current !== controller) return;
+        attempt.current = null;
+        const message = scope.isCurrent() ? refreshMessages[result] : "";
+        if (
+          message &&
+          (result === "failed" ||
+            result === "offline" ||
+            result === "paused" ||
+            result === "pending")
+        ) {
+          toast.message(message);
+        }
+        settle(message);
+      });
     };
     const cancel = () => {
       start.current = null;
       cancelled.current = true;
       if (statusRef.current !== "refreshing") {
+        clearSettleTimer();
         updateDistance(0);
         updateStatus("idle");
       }
@@ -110,12 +159,16 @@ export function PullToRefresh({ children }: { children: ReactNode }) {
     document.addEventListener("touchend", end, { passive: true });
     document.addEventListener("touchcancel", cancel, { passive: true });
     return () => {
+      attempt.current?.abort();
+      attempt.current = null;
+      start.current = null;
+      clearSettleTimer();
       document.removeEventListener("touchstart", begin);
       document.removeEventListener("touchmove", move);
       document.removeEventListener("touchend", end);
       document.removeEventListener("touchcancel", cancel);
     };
-  }, [pathname, queryClient, settle, updateDistance, updateStatus]);
+  }, [pathname, queryClient, clearSettleTimer, settle, updateDistance, updateStatus]);
 
   const ready = distance >= PULL_REFRESH_THRESHOLD;
   const visible = status !== "idle";

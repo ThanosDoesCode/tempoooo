@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { privateHistoryReadiness } from "../src/lib/private-history-readiness.ts";
 
 function fixture({
   failSets = false,
@@ -320,3 +321,54 @@ test("measure realistic complete-history request counts without per-exercise N+1
     );
   }
 });
+
+for (const failingTable of ["bulk_training_sessions", "bulk_training_session_sets"]) {
+  test(`an interrupted ${failingTable} page never replaces complete workout history`, async (t) => {
+    let count = 0;
+    let fail = true;
+    const { api } = fixture({
+      apiCap: 37,
+      beforeRead(table) {
+        if (table === failingTable && ++count === 2 && fail) {
+          throw new Error("Page 2 interrupted");
+        }
+      },
+    });
+    const client = new queryCore.QueryClient();
+    const options = api.completedBulkTrainingSessionsQueryOptions("owner", null, "2999-12-31");
+    const observer = new queryCore.QueryObserver(client, options);
+    const stop = observer.subscribe(() => {});
+    t.after(() => {
+      stop();
+      client.clear();
+    });
+
+    await observer.refetch();
+    const initialError = observer.getCurrentResult();
+    assert.equal(initialError.error.message, "Page 2 interrupted");
+    assert.equal(client.getQueryData(options.queryKey), undefined);
+    assert.equal(privateHistoryReadiness(initialError).ready, false);
+    assert.equal(count, 2);
+
+    fail = false;
+    count = 0;
+    const verified = await observer.refetch();
+    assert.equal(verified.data.length, 205);
+    assert.ok(
+      verified.data.every((row) => row.exercises.every((exercise) => exercise.sets.length === 8)),
+    );
+    assert.ok(count > 2);
+    assert.equal(privateHistoryReadiness(verified).ready, true);
+
+    fail = true;
+    count = 0;
+    const failedRefresh = await observer.refetch();
+    const readiness = privateHistoryReadiness(failedRefresh);
+    assert.equal(failedRefresh.status, "error");
+    assert.equal(count, 2);
+    assert.equal(failedRefresh.data, verified.data);
+    assert.equal(failedRefresh.dataUpdatedAt, verified.dataUpdatedAt);
+    assert.equal(readiness.ready, true);
+    assert.match(readiness.message, /Refresh failed/);
+  });
+}

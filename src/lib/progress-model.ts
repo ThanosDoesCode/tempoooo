@@ -1,4 +1,4 @@
-import { privateHistoryReadiness } from "./private-history-readiness.ts";
+import { privateHistoryReadiness, progressHistoryReadiness } from "./private-history-readiness.ts";
 import { parseISO, subDays } from "date-fns";
 import { useMemo } from "react";
 
@@ -63,9 +63,14 @@ export function useWeightModel(selection: number | ProgressRange) {
       : null
     : iso(subDays(new Date(), Math.max(spanDays, 90)));
   const weights = useBulkWeights(publicId, from, range?.end);
+  const availability = progressHistoryReadiness(
+    mode === "public" ? weights : { status: data ? "success" : "pending", data: data ?? undefined },
+    mode !== "none",
+  );
 
   const byDate = useMemo<WeightByDate>(() => {
     const map: WeightByDate = {};
+    if (!availability.ready) return map;
     if (mode === "public") {
       for (const entry of weights.data ?? []) map[entry.logDate] = entry.weightKg;
     } else if (data) {
@@ -73,7 +78,7 @@ export function useWeightModel(selection: number | ProgressRange) {
         if (day.weight != null) map[day.date] = day.weight;
     }
     return map;
-  }, [mode, weights.data, data]);
+  }, [availability.ready, mode, weights.data, data]);
 
   const trend = range ? weightPeriodTrend(byDate, range) : weightTrend(byDate, spanDays);
   const start = data?.targets.startWeight ?? 0;
@@ -91,7 +96,9 @@ export function useWeightModel(selection: number | ProgressRange) {
     latestKg,
     goal: { start, target, gaining, remainingKg, pct },
     hasData: trend.latest != null,
-    loading: mode === "public" ? weights.isLoading : !data,
+    loading: availability.state === "loading",
+    availability,
+    refetch: weights.refetch,
   };
 }
 
@@ -108,9 +115,16 @@ export function useFoodModel(selection: number | ProgressRange) {
   const today = range?.end ?? iso(new Date());
   const from = range ? range.start : iso(subDays(new Date(), Math.max(spanDays, 35)));
   const nutrition = useBulkProgressNutrition(publicId, from, today);
+  const availability = progressHistoryReadiness(
+    mode === "public"
+      ? nutrition
+      : { status: data ? "success" : "pending", data: data ?? undefined },
+    mode !== "none",
+  );
   const currentTarget = data?.targets.calories ?? 0;
 
   const days = useMemo<NutritionDay[]>(() => {
+    if (!availability.ready) return [];
     if (mode === "public") {
       return (nutrition.data ?? []).map((day) => ({
         date: day.logDate,
@@ -136,13 +150,15 @@ export function useFoodModel(selection: number | ProgressRange) {
       }
     }
     return out;
-  }, [mode, nutrition.data, data, currentTarget]);
+  }, [availability.ready, mode, nutrition.data, data, currentTarget]);
 
   return {
     ...nutritionWindow(days, spanDays, today, range ?? undefined),
     target: currentTarget,
     usesSnapshots: mode === "public",
-    loading: mode === "public" ? nutrition.isLoading : !data,
+    loading: availability.state === "loading",
+    availability,
+    refetch: nutrition.refetch,
   };
 }
 

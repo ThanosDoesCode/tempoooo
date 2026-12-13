@@ -297,12 +297,12 @@ export async function loadBulk(id: string, r: BulkRole) {
 
 /** Refreshes server data without clearing the visible snapshot or local in-flight edits. */
 export async function refreshBulk() {
-  if (!bulkId || !state) return;
+  if (!bulkId || !state) return false;
   const id = bulkId;
   const local = state;
   const scope = snapshotScope;
   const snapshot = await fetchBulkSnapshot(id);
-  if (snapshotScope !== scope || bulkId !== id || !state) return;
+  if (snapshotScope !== scope || bulkId !== id || !state) return false;
   const next = snapshot.data;
   scope.pendingDays.forEach((day) => {
     if (local.days[day]) next.days[day] = local.days[day];
@@ -313,6 +313,7 @@ export async function refreshBulk() {
   if (scope.targetsPending) next.targets = local.targets;
   publishBulkSnapshot(snapshot);
   emit();
+  return true;
 }
 
 /**

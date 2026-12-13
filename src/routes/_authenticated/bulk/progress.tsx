@@ -15,6 +15,7 @@ import { bulkPlanModeFor, useMemberships } from "@/lib/bulk-access";
 import { useAuth } from "@/lib/auth";
 import { useMyChallenge, useWeeks } from "@/lib/challenge";
 import { enduranceSummary } from "@/lib/endurance-progress";
+import { progressHistoryReadiness, privateHistoryTitle } from "@/lib/private-history-readiness";
 import { useProgressPeriod, useProgressSections, useTrackedLifts } from "@/lib/progress-view";
 import { useFoodModel, useStrengthModel, useWeightModel } from "@/lib/progress-model";
 import {
@@ -63,7 +64,7 @@ function ProgressPage() {
 function OwnProgress({ data }: { data: AppData }) {
   const [period, setPeriod] = useProgressPeriod();
   const range = useMemo(() => progressRange(period), [period]);
-  const { sections, hasChallenge } = useProgressSections();
+  const { sections } = useProgressSections();
   const { user } = useAuth();
   const challenge = useMyChallenge();
   const weekRows = useWeeks(challenge.data?.id);
@@ -78,8 +79,19 @@ function OwnProgress({ data }: { data: AppData }) {
     [strength.records, trackedNames, range],
   );
 
+  const challengeHistory = progressHistoryReadiness(challenge, !!user);
+  const weekHistory = progressHistoryReadiness(weekRows, !!challenge.data && !!user);
+  const hasChallenge = challengeHistory.ready && !!challenge.data;
+  const enduranceAvailability = hasChallenge ? weekHistory : challengeHistory;
   const endurance =
-    hasChallenge && user && weekRows.data ? enduranceSummary(weekRows.data, user.id, range) : null;
+    hasChallenge && user && weekHistory.ready && weekRows.data
+      ? enduranceSummary(weekRows.data, user.id, range)
+      : null;
+  const enduranceMessage = [
+    ...new Set([challengeHistory.message, hasChallenge ? weekHistory.message : ""]),
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const toGoal = weight.goal.remainingKg;
   const insight = buildInsight({
@@ -104,33 +116,49 @@ function OwnProgress({ data }: { data: AppData }) {
       ) : null}
 
       <div className="mt-3 grid grid-cols-2 gap-3">
-        <Tile
-          to="/bulk/progress/endurance"
-          label="Endurance"
-          up={
-            endurance != null &&
-            endurance.activeWeeks > 0 &&
-            endurance.weeksHit === endurance.activeWeeks
-          }
-          big={
-            endurance?.avgKmPerActiveWeek != null
-              ? `${fmt(endurance.avgKmPerActiveWeek, 1)} km`
-              : challenge.isLoading
-                ? "Loading progress…"
-                : "No data yet"
-          }
-          sub={
-            endurance?.avgKmPerActiveWeek != null
-              ? endurance.targetKm != null
-                ? `a week · latest target ${fmt0(endurance.targetKm)}`
-                : "a week"
-              : "Log a run or ride"
-          }
-          empty={endurance?.avgKmPerActiveWeek == null}
-          spark={
-            endurance?.avgKmPerActiveWeek != null ? endurance.bars.map((b) => b.equivalentKm) : []
-          }
-        />
+        <div className="flex min-w-0 flex-col [&>a]:flex-1">
+          <Tile
+            to="/bulk/progress/endurance"
+            label="Endurance"
+            up={
+              endurance != null &&
+              endurance.activeWeeks > 0 &&
+              endurance.weeksHit === endurance.activeWeeks
+            }
+            big={
+              !enduranceAvailability.ready
+                ? privateHistoryTitle(enduranceAvailability.state)
+                : endurance?.avgKmPerActiveWeek != null
+                  ? `${fmt(endurance.avgKmPerActiveWeek, 1)} km`
+                  : hasChallenge
+                    ? "No data yet"
+                    : "No challenge yet"
+            }
+            sub={
+              enduranceMessage ||
+              (endurance?.avgKmPerActiveWeek != null
+                ? endurance.targetKm != null
+                  ? `a week · latest target ${fmt0(endurance.targetKm)}`
+                  : "a week"
+                : hasChallenge
+                  ? "Log a run or ride"
+                  : "See endurance progress in a challenge")
+            }
+            empty={endurance?.avgKmPerActiveWeek == null}
+            spark={
+              endurance?.avgKmPerActiveWeek != null ? endurance.bars.map((b) => b.equivalentKm) : []
+            }
+          />
+          {enduranceAvailability.error ? (
+            <button
+              type="button"
+              className="min-h-11 text-sm font-medium text-primary"
+              onClick={() => void (hasChallenge ? weekRows.refetch() : challenge.refetch())}
+            >
+              Retry Endurance
+            </button>
+          ) : null}
+        </div>
 
         {sections.includes("strength") ? (
           <Tile
@@ -171,18 +199,23 @@ function OwnProgress({ data }: { data: AppData }) {
             <Tile
               to="/bulk/progress/body"
               label="Body"
-              trend={bodyweightTrend(weight.weekDeltaKg, weight.avgKg, data.targets)}
+              trend={
+                weight.availability.ready
+                  ? bodyweightTrend(weight.weekDeltaKg, weight.avgKg, data.targets)
+                  : undefined
+              }
               big={
-                weight.latestKg != null
-                  ? `${fmt(weight.latestKg, 1)} kg`
-                  : weight.loading
-                    ? "Loading progress…"
+                !weight.availability.ready
+                  ? privateHistoryTitle(weight.availability.state)
+                  : weight.latestKg != null
+                    ? `${fmt(weight.latestKg, 1)} kg`
                     : "Log your first weight"
               }
               sub={
-                weight.latestKg != null && toGoal != null
+                weight.availability.message ||
+                (weight.latestKg != null && toGoal != null
                   ? `${fmt(Math.abs(toGoal), 1)} kg ${toGoal >= 0 ? "to goal" : "over goal"}`
-                  : "See your weight progress over time"
+                  : "See your weight progress over time")
               }
               empty={weight.latestKg == null}
               spark={
@@ -195,18 +228,19 @@ function OwnProgress({ data }: { data: AppData }) {
               to="/bulk/progress/body/food"
               label="Food"
               big={
-                food.loggedDays > 0
-                  ? (food.knownTargetDays ?? food.loggedDays)
-                    ? `${food.onTargetDays} of ${food.knownTargetDays ?? food.loggedDays}`
-                    : "Target unavailable"
-                  : food.loading
-                    ? "Loading progress…"
+                !food.availability.ready
+                  ? privateHistoryTitle(food.availability.state)
+                  : food.loggedDays > 0
+                    ? (food.knownTargetDays ?? food.loggedDays)
+                      ? `${food.onTargetDays} of ${food.knownTargetDays ?? food.loggedDays}`
+                      : "Target unavailable"
                     : "Start logging meals"
               }
               sub={
-                food.loggedDays > 0
+                food.availability.message ||
+                (food.loggedDays > 0
                   ? "days with recorded targets"
-                  : "See how meals match your targets"
+                  : "See how meals match your targets")
               }
               empty={food.loggedDays === 0}
               spark={[]}
