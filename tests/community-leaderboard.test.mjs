@@ -123,7 +123,7 @@ test("missing RPC is an unavailable state without retries or fabricated rankings
     f.respond(() => ({ data: null, error: { code } }));
     await assert.rejects(f.client.fetchInfiniteQuery(f.options()), (error) => {
       assert.equal(error.name, "CommunityLeaderboardUnavailable");
-      assert.equal(f.options().retry(0, error), false);
+      assert.equal(f.options().retry, false);
       return true;
     });
   }

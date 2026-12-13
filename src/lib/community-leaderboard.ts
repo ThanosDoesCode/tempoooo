@@ -1,8 +1,14 @@
-import { infiniteQueryOptions, type QueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  infiniteQueryOptions,
+  notifyManager,
+  onlineManager,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { accountQueryFn } from "./auth";
 import { communityLeaderboardEnabled } from "./community-features";
 import { communityLeaderboardGuard, communityLeaderboardKey } from "./community-query";
-import { readRetryDelay, shouldRetryRead } from "./network-errors";
 
 export type CommunityActivityType = "run" | "ride";
 export type CommunityRank = {
@@ -172,39 +178,61 @@ export function communityLeaderboardOptions(
   privacyPending = false,
 ) {
   const zone = timezone ? communityTimezone(timezone) : null;
+  const queryKey = [...communityLeaderboardKey(userId), type, zone] as const;
+  const fetchPage = accountQueryFn(
+    userId,
+    async (
+      { signal, pageParam }: { signal: AbortSignal; pageParam: CommunityRankCursor | null },
+      checkAccount,
+    ): Promise<CommunityLeaderboardPage> => {
+      // enabled:false also needs a hard guard against manual fetchQuery/refetch calls.
+      if (!communityLeaderboardEnabled) throw new CommunityLeaderboardUnavailable();
+      if (!userId || !zone) throw new Error("A valid account and timezone are required");
+      const checkRelationship = communityLeaderboardGuard(client, userId, signal);
+      const check = () => {
+        checkAccount();
+        checkRelationship();
+        if (!onlineManager.isOnline()) throw new CancelledError();
+      };
+      check();
+      try {
+        const { data, error } = await leaderboardRpc("community_weekly_leaderboard", {
+          _activity_type: type,
+          _timezone: zone,
+          _limit: 20,
+          ...(pageParam
+            ? { _after_distance: pageParam.distance_km, _after_user: pageParam.user_id }
+            : {}),
+        }).abortSignal(signal);
+        check();
+        if (error) {
+          const code = object(error)["code"];
+          if (code === "PGRST202" || code === "42883") throw new CommunityLeaderboardUnavailable();
+          throw error;
+        }
+        return parseCommunityLeaderboard(data, userId, type, zone);
+      } catch (error) {
+        check();
+        const entry = client.getQueryCache().find({ queryKey, exact: true });
+        // A manual cache write also replaces TanStack's cancellation revert snapshot.
+        if (entry?.state.data !== undefined)
+          entry.setData(undefined, { manual: true, updatedAt: 0 });
+        throw error;
+      }
+    },
+  );
   return infiniteQueryOptions({
-    queryKey: [...communityLeaderboardKey(userId), type, zone],
+    queryKey,
     enabled: communityLeaderboardEnabled && !!userId && !!zone && !privacyPending,
     staleTime: 30_000,
     gcTime: 0,
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     refetchOnReconnect: "always",
-    retry: (count, error) =>
-      !(error instanceof CommunityLeaderboardUnavailable) && shouldRetryRead(count, error),
-    retryDelay: readRetryDelay,
+    // A retry can reuse pages captured before a failed authorization refresh.
+    retry: false,
     initialPageParam: null as CommunityRankCursor | null,
-    queryFn: async ({ signal, pageParam }): Promise<CommunityLeaderboardPage> => {
-      // enabled:false also needs a hard guard against manual fetchQuery/refetch calls.
-      if (!communityLeaderboardEnabled) throw new CommunityLeaderboardUnavailable();
-      if (!userId || !zone) throw new Error("A valid account and timezone are required");
-      const check = communityLeaderboardGuard(client, userId, signal);
-      const { data, error } = await leaderboardRpc("community_weekly_leaderboard", {
-        _activity_type: type,
-        _timezone: zone,
-        _limit: 20,
-        ...(pageParam
-          ? { _after_distance: pageParam.distance_km, _after_user: pageParam.user_id }
-          : {}),
-      }).abortSignal(signal);
-      check();
-      if (error) {
-        const code = object(error)["code"];
-        if (code === "PGRST202" || code === "42883") throw new CommunityLeaderboardUnavailable();
-        throw error;
-      }
-      return parseCommunityLeaderboard(data, userId, type, zone);
-    },
+    queryFn: fetchPage,
     getNextPageParam: (last, pages, cursor) => {
       const next = last.next_cursor;
       if (!next || (next.user_id === cursor?.user_id && next.distance_km === cursor["distance_km"]))
@@ -226,6 +254,48 @@ export function communityLeaderboardOptions(
       return data;
     },
   });
+}
+
+/** Clear before reconnect can continue a paused read or show an earlier authorization. */
+export function subscribeToLeaderboardConnection(
+  client: QueryClient,
+  userId: string | undefined,
+  onChange: () => void,
+) {
+  if (!userId) return onlineManager.subscribe(onChange);
+  const cache = client.getQueryCache();
+  const filter = { queryKey: communityLeaderboardKey(userId) };
+  const clearOffline = (online: boolean) => {
+    if (online) return;
+    notifyManager.batch(() => {
+      for (const entry of cache.findAll(filter)) {
+        if (entry.getObserversCount()) entry.reset();
+        else cache.remove(entry);
+      }
+    });
+  };
+  const stopOnline = onlineManager.subscribe((online) => {
+    clearOffline(online);
+    onChange();
+  });
+  const stopCache = cache.subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "pause" &&
+      event.query.queryKey[0] === "community" &&
+      event.query.queryKey[1] === userId &&
+      event.query.queryKey[2] === "leaderboard" &&
+      (event.query.state.data !== undefined || event.query.state.fetchMeta?.fetchMore)
+    ) {
+      // An infinite query's retry can still hold the old pages in its closure.
+      event.query.reset();
+    }
+  });
+  clearOffline(onlineManager.isOnline());
+  return () => {
+    stopOnline();
+    stopCache();
+  };
 }
 
 /** Preserve server order and server rank; overlapping live pages never render a user twice. */

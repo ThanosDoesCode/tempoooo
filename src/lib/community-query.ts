@@ -98,14 +98,18 @@ export async function withCommunityLeaderboardChange<T>(
     checkIdentity();
     return result;
   } finally {
-    // Clear again even on timeout: the relationship may have committed server-side.
-    await clearCommunityLeaderboard(client, userId);
-    client.setQueryData<number>(privacyKey(userId), (count = 0) => Math.max(0, count - 1));
-    await Promise.all([
-      client.invalidateQueries({ queryKey: communityLeaderboardKey(userId) }),
-      client.invalidateQueries({ queryKey: communityFeedKey(userId) }),
-      client.invalidateQueries({ queryKey: communityRecognitionStatusKey(userId) }),
-    ]);
+    // Clear again even on timeout, within the visit that owns the pending counter.
+    if (identity === captureAuthIdentity()) {
+      await clearCommunityLeaderboard(client, userId);
+      if (identity === captureAuthIdentity()) {
+        client.setQueryData<number>(privacyKey(userId), (count = 0) => Math.max(0, count - 1));
+        await Promise.all([
+          client.invalidateQueries({ queryKey: communityLeaderboardKey(userId) }),
+          client.invalidateQueries({ queryKey: communityFeedKey(userId) }),
+          client.invalidateQueries({ queryKey: communityRecognitionStatusKey(userId) }),
+        ]);
+      }
+    }
   }
 }
 const readPolicy = { staleTime: 30_000, retry: shouldRetryRead, retryDelay: readRetryDelay };

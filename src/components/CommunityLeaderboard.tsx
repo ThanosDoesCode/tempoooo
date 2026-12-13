@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState, useSyncExternalStore } from "react";
+import { onlineManager, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth";
 import { communityLeaderboardEnabled } from "@/lib/community-features";
@@ -11,12 +11,14 @@ import {
   communityRankRows,
   communityTimezone,
   communityWeekLabel,
+  subscribeToLeaderboardConnection,
   type CommunityActivityType,
   type CommunityLeaderboardPage,
 } from "@/lib/community-leaderboard";
 
 const button =
   "min-h-11 rounded-xl px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+const isOnline = () => onlineManager.isOnline();
 
 export function CommunityLeaderboard() {
   // Do not even mount query observers while the unapplied backend is disabled.
@@ -30,13 +32,18 @@ export function CommunityLeaderboard() {
   return <CommunityLeaderboardLive />;
 }
 
-function CommunityLeaderboardLive() {
+export function CommunityLeaderboardLive() {
   const { user } = useAuth();
   const client = useQueryClient();
   const [type, setType] = useState<CommunityActivityType>("run");
   const timezone = communityTimezone();
   const privacy = useQuery(communityPrivacyOptions(user?.id));
   const privacyPending = privacy.data > 0;
+  const subscribe = useCallback(
+    (onChange: () => void) => subscribeToLeaderboardConnection(client, user?.id, onChange),
+    [client, user?.id],
+  );
+  const online = useSyncExternalStore(subscribe, isOnline, () => true);
   const query = useInfiniteQuery(
     communityLeaderboardOptions(client, user?.id, type, timezone, privacyPending),
   );
@@ -48,6 +55,7 @@ function CommunityLeaderboardLive() {
       query={query}
       timezone={timezone}
       privacyPending={privacyPending}
+      online={online}
     />
   );
 }
@@ -59,6 +67,7 @@ export function CommunityLeaderboardPanel({
   query,
   timezone,
   privacyPending = false,
+  online = true,
 }: {
   userId: string | undefined;
   type: CommunityActivityType;
@@ -66,17 +75,17 @@ export function CommunityLeaderboardPanel({
   query: UseInfiniteQueryResult<InfiniteData<CommunityLeaderboardPage>, Error>;
   timezone: string | null;
   privacyPending?: boolean;
+  online?: boolean;
 }) {
   const first = query.data?.pages[0];
   const rows = communityRankRows(query.data?.pages ?? []);
   const own = first?.self;
-  const loading = query.isPending || (query.isFetching && !query.isFetchingNextPage);
-  // Never retain rankings underneath a privacy transition or a failed revalidation.
-  const visible = !privacyPending && !!userId && !!timezone && !query.isError && !loading;
+  const loading = query.isPending || (query.isFetching && (!query.isFetchingNextPage || !first));
+  const paused = !online || query.fetchStatus === "paused";
   return (
     <section
       aria-label="Friends leaderboard"
-      aria-busy={query.isFetching || privacyPending}
+      aria-busy={!paused && (query.isFetching || privacyPending)}
       className="min-w-0 rounded-2xl bg-card p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -108,6 +117,10 @@ export function CommunityLeaderboardPanel({
         <p role="status" className="mt-3 text-sm text-muted-foreground">
           Updating connections…
         </p>
+      ) : paused ? (
+        <p role="status" className="mt-3 text-sm text-muted-foreground">
+          Offline or reconnecting. Rankings will return after a fresh check.
+        </p>
       ) : query.isError ? (
         <div className="mt-3 text-sm">
           <p role="alert" className="text-muted-foreground">
@@ -130,7 +143,7 @@ export function CommunityLeaderboardPanel({
         <p role="status" className="mt-3 text-sm text-muted-foreground">
           Loading weekly rankings…
         </p>
-      ) : visible && first ? (
+      ) : first ? (
         <>
           <p className="mt-2 text-xs text-muted-foreground">
             {communityWeekLabel(first.week_start, first.week_end)}

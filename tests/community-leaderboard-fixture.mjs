@@ -1,6 +1,7 @@
 import * as query from "@tanstack/react-query";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readRetryDelay, shouldRetryRead } from "../src/lib/network-errors.ts";
 import { presentationComponent } from "./presentation-component-fixture.mjs";
 
 export const A = "11111111-1111-4111-8111-111111111111";
@@ -31,7 +32,7 @@ export function page(owner = A, type = "run", timezone = "UTC", extra = {}) {
   };
 }
 
-export function leaderboardFixture(t, { enabled = true } = {}) {
+export function leaderboardFixture(t, { enabled = true, retryNetworkErrors = false } = {}) {
   const client = new query.QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -44,17 +45,23 @@ export function leaderboardFixture(t, { enabled = true } = {}) {
   });
   const supabase = {
     rpc(name, args) {
+      const request = (signal) => {
+        const call = { name, args, signal, userId };
+        calls.push(call);
+        // Deliberately ignore abort at the transport level to exercise identity/revision guards.
+        return Promise.resolve(respond(call));
+      };
       return {
-        abortSignal(signal) {
-          const call = { name, args, signal, userId };
-          calls.push(call);
-          // Deliberately ignore abort at the transport level to exercise identity/revision guards.
-          return Promise.resolve(respond(call));
+        abortSignal: request,
+        then(resolve, reject) {
+          return request().then(resolve, reject);
         },
       };
     },
   };
-  const network = { readRetryDelay: () => 0, shouldRetryRead: () => false };
+  const network = retryNetworkErrors
+    ? { readRetryDelay, shouldRetryRead }
+    : { readRetryDelay: () => 0, shouldRetryRead: () => false };
   const auth = presentationComponent("src/lib/auth.ts", {
     react: {},
     "@tanstack/react-query": query,
@@ -72,6 +79,7 @@ export function leaderboardFixture(t, { enabled = true } = {}) {
   });
   const api = presentationComponent("src/lib/community-leaderboard.ts", {
     "@tanstack/react-query": query,
+    "./auth": auth,
     "@/integrations/supabase/client": { supabase },
     "./community-features": { communityLeaderboardEnabled: enabled },
     "./community-query": community,
