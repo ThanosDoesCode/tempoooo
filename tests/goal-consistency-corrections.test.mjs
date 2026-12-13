@@ -83,7 +83,8 @@ test("finishing a workout refreshes the queries the counters read", async () => 
     read("src/lib/bulk-training-sessions.ts"),
     read("src/routes/_authenticated/bulk/training.tsx"),
   ]);
-  assert.match(session, /invalidateQueries\(\{ queryKey: \["bulk-training-sessions"\] \}\)/);
+  assert.match(session, /\["bulk-training-sessions", "completed-dates", profileId\]/);
+  assert.match(session, /await refreshSourceReaders/);
   assert.match(queries, /\["bulk-training-sessions", "completed-dates"/);
   assert.match(queries, /source_plan_day_id/);
   assert.match(training, /completedDayIds/);

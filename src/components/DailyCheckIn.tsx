@@ -12,6 +12,8 @@ import { useActions } from "@/lib/store";
 import { bulkWeightQueryKey, saveBulkWeight } from "@/lib/bulk-progress-query";
 import { userFacingError } from "@/lib/network-errors";
 import type { DailyLog } from "@/lib/types";
+import { captureSourceScope, refreshSourceReaders } from "@/lib/source-sync";
+import { bulkTodayQueryKey } from "@/lib/source-query-keys";
 
 export function DailyCheckIn({
   profileId,
@@ -49,29 +51,33 @@ export function DailyCheckIn({
       return;
     }
     busy.current = true;
+    const scope = captureSourceScope(qc);
     setPending(true);
     setError(null);
     try {
-      if (publicGoal && result.weight != null)
+      if (publicGoal && result.weight != null) {
         await saveBulkWeight(profileId, {
           logDate: date,
           weightKg: result.weight,
           note: weightNote ?? null,
         });
+        void refreshSourceReaders(
+          qc,
+          [bulkWeightQueryKey(profileId), ["bulk-training-session", "active", profileId]],
+          scope,
+        );
+      }
+      if (!scope.isCurrent()) return;
       await saveDay(date, {
         ...result.patch,
         ...(!publicGoal && result.weight != null ? { weight: result.weight } : {}),
       });
+      if (!scope.isCurrent()) return;
+      void refreshSourceReaders(qc, [bulkTodayQueryKey(profileId, date)], scope);
       // The screenshot explicitly asks for yesterday's steps; never attach them to today's movement.
       if (result.steps != null)
         await saveDay(iso(addDays(parseISO(date), -1)), { steps: result.steps });
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: bulkWeightQueryKey(profileId) }),
-        qc.invalidateQueries({ queryKey: ["bulk-progress-summary"] }),
-        qc.invalidateQueries({ queryKey: ["bulk-weekly-recommendation", profileId] }),
-        qc.invalidateQueries({ queryKey: ["bulk-training-session", "active", profileId] }),
-        qc.invalidateQueries({ queryKey: ["goal-settings-dashboard", profileId] }),
-      ]);
+      if (!scope.isCurrent()) return;
       toast.success("Check-in saved");
       initialDraft.current = JSON.stringify(draft);
       await safeBack({ history: router?.history, navigate }, "/bulk", {

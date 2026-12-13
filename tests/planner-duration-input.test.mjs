@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { accountUI } from "./account-ui-fixture.mjs";
@@ -15,7 +16,7 @@ function form(type, editing) {
         useNavigate: () => async () => {},
         useRouter: () => ({ history: {} }),
       },
-      "@tanstack/react-query": { useQueryClient: () => ({}) },
+      "@tanstack/react-query": { useQueryClient: () => new QueryClient() },
       "@/components/TempoDateTimePicker": {
         TempoDatePicker: "DatePicker",
         TempoTimePicker: "TimePicker",

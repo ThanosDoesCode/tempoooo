@@ -6,6 +6,7 @@ import { format, parseISO } from "date-fns";
 import { Card, PendingLabel, SectionTitle } from "@/components/ui-kit";
 import { ChallengeInvitationDetails } from "@/components/ChallengeInvitationDetails";
 import { useChallengeInvitations } from "@/lib/challenge-invitations";
+import { captureSourceScope, refreshRunStreak } from "@/lib/source-sync";
 import {
   acceptChallengeInvitationById,
   declineChallengeInvitation,
@@ -27,11 +28,15 @@ export function ChallengeInvitations({ inbox = false }: { inbox?: boolean }) {
 
   const accept = async (invitationId: string) => {
     if (pending) return;
+    const scope = captureSourceScope(queryClient);
     setPending(invitationId);
     setError(null);
     try {
       await acceptChallengeInvitationById({ data: { invitationId } });
+      if (!scope.isCurrent()) return;
+      void refreshRunStreak(queryClient, scope);
       await refresh();
+      if (!scope.isCurrent()) return;
       await navigate({ to: "/challenge" });
     } catch {
       setError(

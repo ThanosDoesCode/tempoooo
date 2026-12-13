@@ -11,6 +11,11 @@ import { TrainingSession } from "@/components/TrainingSession";
 import { TrainingPlanOverview } from "@/components/TrainingPlanSetup";
 import { iso } from "@/lib/calc";
 import { useAuth } from "@/lib/auth";
+import {
+  captureSourceScope,
+  legacyWorkoutTodayKeys,
+  refreshSourceReaders,
+} from "@/lib/source-sync";
 import { useActions, useAppData, useBulkMeta } from "@/lib/store";
 import { useActiveTrainingPlan } from "@/lib/training-plans-query";
 import { Card, DataError, PendingLabel } from "@/components/ui-kit";
@@ -220,7 +225,19 @@ function TrainingPage() {
             data={data}
             date={date}
             cacheKey={`training-draft:${user.id}:${bulkId}:${date}`}
-            onSave={(workout, acknowledge) => saveWorkout(workout, user.id, acknowledge)}
+            onSave={(workout, acknowledge) => {
+              const scope = captureSourceScope(queryClient, user.id);
+              const changedStatus = workout.status !== data.workouts[workout.date]?.status;
+              return saveWorkout(workout, user.id, () => {
+                acknowledge();
+                if (changedStatus)
+                  void refreshSourceReaders(
+                    queryClient,
+                    legacyWorkoutTodayKeys(queryClient, bulkId, [workout.date]),
+                    scope,
+                  );
+              });
+            }}
             onSaveSetupNote={async (exercise, note) => {
               const notes = { ...(data.targets.exerciseSetupNotes ?? {}) };
               if (note) notes[exercise] = note;

@@ -1,4 +1,5 @@
 import { UnsavedSettingsDialog } from "@/components/UnsavedSettingsDialog";
+import { captureSourceScope } from "@/lib/source-sync";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -143,11 +144,14 @@ export function PlanActivityForm({
     setRequestError(null);
     if (Object.keys(nextErrors).length) return;
     submitting.current = true;
+    const scope = captureSourceScope(queryClient);
     setPending(true);
     try {
       if (editing) await updatePlannedActivity(editing.id, editing.updatedAt, input);
       else await createPlannedActivity(input, requestId.current);
-      await invalidatePlanner(queryClient);
+      if (!scope.isCurrent()) return;
+      await invalidatePlanner(queryClient, profileId, scope);
+      if (!scope.isCurrent()) return;
       initialSignature.current = signature;
       if (editing) leave();
       // Replace the form entry so Back from the Planner returns to where planning started.

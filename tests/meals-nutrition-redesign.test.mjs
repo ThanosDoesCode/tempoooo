@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createMemoryHistory } from "@tanstack/history";
-import { queryOptions } from "@tanstack/react-query";
+import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { accountUI } from "./account-ui-fixture.mjs";
 import { presentationComponent } from "./presentation-component-fixture.mjs";
 import * as nutrition from "../src/lib/bulk-nutrition.ts";
@@ -24,17 +24,15 @@ function mealUI({
   const destinations = [];
   const invalidations = [];
   const dateChanges = [];
+  const queryClient = new QueryClient();
+  queryClient.invalidateQueries = async (arg) => invalidations.push(arg);
   const ui = accountUI(
     "src/components/BulkNutritionLog.tsx",
     "BulkNutritionLog",
     {
       "./NutritionDateStrip": { NutritionDateStrip: "NutritionDateStrip" },
       "@tanstack/react-query": {
-        useQueryClient: () => ({
-          invalidateQueries: async (arg) => {
-            invalidations.push(arg);
-          },
-        }),
+        useQueryClient: () => queryClient,
       },
       "@tanstack/react-router": {
         Link: "Link",

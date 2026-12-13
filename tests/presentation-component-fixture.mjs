@@ -69,6 +69,10 @@ export function presentationComponent(file, modules = {}, globals = {}) {
       if (name === "@/lib/startup") return require("../src/lib/startup.ts");
       if (name === "@/lib/workout-completion-sync")
         return require("../src/lib/workout-completion-sync.ts");
+      if (name === "@/lib/source-sync" || name === "./source-sync.ts")
+        return require("../src/lib/source-sync.ts");
+      if (name === "@/lib/source-query-keys" || name === "./source-query-keys.ts")
+        return require("../src/lib/source-query-keys.ts");
       if (name === "@/lib/query-cancellation") return require("../src/lib/query-cancellation.ts");
       if (name === "./query-pagination")
         return presentationComponent("src/lib/query-pagination.ts");

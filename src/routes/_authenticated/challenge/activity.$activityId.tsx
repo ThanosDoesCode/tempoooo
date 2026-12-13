@@ -13,6 +13,12 @@ import { userFacingError } from "@/lib/network-errors";
 import { safeStravaUrl } from "@/lib/safe-url";
 import { evidenceWeekFinalized } from "@/lib/challenge-evidence";
 import {
+  captureSourceScope,
+  plannerActivitySourceKeys,
+  refreshRunStreak,
+  refreshSourceReaders,
+} from "@/lib/source-sync";
+import {
   activityMetrics,
   formatPace,
   isActivityEditable,
@@ -46,7 +52,8 @@ function ActivityDetail() {
   const error = challengeQuery.error || activityQuery.error;
 
   const remove = async () => {
-    if (!activity) return;
+    if (!activity || !user || deleting) return;
+    const scope = captureSourceScope(qc, user.id);
     setDeleting(true);
     setDeleteError(null);
     try {
@@ -55,8 +62,17 @@ function ActivityDetail() {
         .delete()
         .eq("id", activity.id);
       if (e) throw e;
-      await qc.invalidateQueries({ queryKey: ["challenge-activities"] });
-      await qc.invalidateQueries({ queryKey: ["challenge-activity", activity.id] });
+      if (!scope.isCurrent()) return;
+      void refreshSourceReaders(
+        qc,
+        [
+          ["challenge-activities", activity.challenge_id],
+          ["challenge-activity", activity.id, user.id],
+          ...plannerActivitySourceKeys(qc, scope.userId, activity.id, true),
+        ],
+        scope,
+      );
+      void refreshRunStreak(qc, scope);
       void safeBack({ history: router?.history, navigate }, "/challenge", {
         completed: true,
       });

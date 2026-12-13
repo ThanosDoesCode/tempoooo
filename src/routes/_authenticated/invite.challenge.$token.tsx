@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AppShell, PageHeader } from "@/components/AppShell";
 import { ChallengeTermsSummary } from "@/components/challenge-rules";
 import { Card, Note, PendingLabel, SectionTitle } from "@/components/ui-kit";
@@ -9,6 +10,7 @@ import {
 } from "@/lib/privileged-rpcs.functions";
 import type { ChallengeInvitationTerms } from "@/lib/privileged-rpcs.server";
 import { countryListLabel } from "@/lib/countries";
+import { captureSourceScope, refreshRunStreak, refreshSourceReaders } from "@/lib/source-sync";
 
 export const Route = createFileRoute("/_authenticated/invite/challenge/$token")({
   head: () => ({
@@ -32,6 +34,7 @@ export const Route = createFileRoute("/_authenticated/invite/challenge/$token")(
 function AcceptChallenge() {
   const { token } = useParams({ from: "/_authenticated/invite/challenge/$token" });
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [terms, setTerms] = useState<ChallengeInvitationTerms | null>(null);
@@ -51,10 +54,15 @@ function AcceptChallenge() {
 
   const accept = async () => {
     if (!terms || accepting) return;
+    const scope = captureSourceScope(queryClient);
     setAccepting(true);
     setError(null);
     try {
       await acceptChallengeInvitation({ data: { token } });
+      if (!scope.isCurrent()) return;
+      void refreshRunStreak(queryClient, scope);
+      if (scope.userId)
+        void refreshSourceReaders(queryClient, [["challenge", "account", scope.userId]], scope);
       void navigate({ to: "/challenge" });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not accept this invitation");

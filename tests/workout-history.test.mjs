@@ -388,14 +388,9 @@ test("history route preserves contextual Back and uses shared invalidations for 
   assert.match(source, /repeatCompletedBulkTrainingSession/);
   assert.doesNotMatch(source, /window\.location|history\.go\(-1\)/);
   const query = await read("src/lib/bulk-training-sessions.ts");
-  for (const key of [
-    "bulk-training-session",
-    "bulk-training-sessions",
-    "bulk-personal-records",
-    "bulk-progression",
-    "bulk-progress-summary",
-  ])
+  for (const key of ["bulk-training-session", "bulk-training-sessions", "bulk-progression"])
     assert.ok(query.includes(key));
+  assert.match(query, /\["bulk-training-sessions", "completed-dates", profileId\]/);
 });
 
 test("tracked preference keeps the existing key, supports remove/add/reset and is profile-isolated", () => {

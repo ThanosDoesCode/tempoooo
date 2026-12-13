@@ -1,6 +1,9 @@
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { developmentErrorDiagnostic, readRetryDelay, shouldRetryRead } from "@/lib/network-errors";
+import { plannerKey } from "./source-query-keys.ts";
+import { captureSourceScope, refreshSourceReaders } from "./source-sync.ts";
+export { plannerKey } from "./source-query-keys.ts";
 import {
   comparePlanned,
   plannedStatus,
@@ -67,8 +70,6 @@ export function toPlanned(row: PlannerRow): PlannedActivity {
     updatedAt: row.updated_at,
   };
 }
-
-export const plannerKey = (profileId: string | null) => ["planned-activities", profileId] as const;
 
 /** Inclusive local-date range, shared by Agenda and Calendar. */
 export const plannerRangeQueryOptions = (profileId: string | null, from: string, to: string) =>
@@ -261,5 +262,8 @@ export async function linkPlannedChallengeActivity(id: string, activityId: strin
   return data as boolean;
 }
 
-export const invalidatePlanner = (client: QueryClient) =>
-  client.invalidateQueries({ queryKey: ["planned-activities"] });
+export const invalidatePlanner = (
+  client: QueryClient,
+  profileId: string | null,
+  scope = captureSourceScope(client),
+) => (profileId ? refreshSourceReaders(client, [plannerKey(profileId)], scope) : Promise.resolve());

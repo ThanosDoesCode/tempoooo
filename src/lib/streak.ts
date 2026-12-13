@@ -1,5 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { streakFrozenKey, streakKey, streakRunLegsKey } from "./source-query-keys.ts";
+import { captureRunStreakDependencies } from "./source-sync.ts";
 import { assertCurrentAuthIdentity, captureAuthIdentity, useAuth } from "./auth";
 import { useBulkMeta } from "./store";
 import { useCompletedSessionDates } from "./bulk-training-sessions";
@@ -24,19 +26,22 @@ export const localTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZ
 export const streakQueryOptions = (userId: string | null) => {
   const tz = localTimezone();
   return queryOptions({
-    queryKey: ["streak", userId, tz],
+    queryKey: [...streakKey(userId), tz],
     enabled: !!userId,
     staleTime: 60_000,
-    queryFn: async ({ signal }): Promise<StreakData> => {
+    queryFn: async ({ client, signal }): Promise<StreakData> => {
       const revision = captureAuthIdentity();
       // Account cleanup refetches active observers; an old observer must not read as the new user.
       assertCurrentAuthIdentity(revision, signal, userId);
+      const refreshDependencies = captureRunStreakDependencies(client, userId);
       const { data, error } = await supabase
         .rpc("recompute_streak", { _timezone: tz })
         .abortSignal(signal);
       assertCurrentAuthIdentity(revision, signal, userId);
       if (error) throw error;
-      return parseStreakResponse(data);
+      const streak = parseStreakResponse(data);
+      refreshDependencies?.(streak.thisWeek);
+      return streak;
     },
   });
 };
@@ -55,7 +60,7 @@ export type ThisWeekRingProgress = Partial<Record<RingKey, RingProgress>>;
 /** Frozen Train/Eat targets for a streak week (owner-scoped read of the persisted row). */
 function useStreakFrozen(userId: string | null, weekStart: string | null, enabled: boolean) {
   return useQuery({
-    queryKey: ["streak-frozen", userId, weekStart],
+    queryKey: [...streakFrozenKey(userId), weekStart],
     enabled: enabled && !!userId && !!weekStart,
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
@@ -99,7 +104,7 @@ export function useThisWeekRingProgress(thisWeek: StreakThisWeek | null): ThisWe
   // (whose end instant may map to a different account week) — use each leg's own challenge + week.
   const legs =
     useQuery({
-      queryKey: ["streak-run-legs", userId, weekStart],
+      queryKey: [...streakRunLegsKey(userId), weekStart],
       enabled: runActive && !!userId && !!weekStart,
       staleTime: 60_000,
       queryFn: async ({ signal }) => {

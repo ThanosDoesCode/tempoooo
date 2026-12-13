@@ -24,6 +24,9 @@ import * as overviewPresentation from "../src/lib/workout-overview-presentation.
 import { EXERCISE_MUSCLE_CATEGORIES, MUSCLE_GROUPS } from "../src/lib/exercise-library.ts";
 import { isFocusScreen, LOG_ACTIONS } from "../src/lib/main-navigation.ts";
 import { deferred } from "./account-ui-fixture.mjs";
+import { sourceObservers, tick as sourceTick } from "./source-sync-fixture.mjs";
+import * as sourceSync from "../src/lib/source-sync.ts";
+import * as sourceKeys from "../src/lib/source-query-keys.ts";
 const read = (p) => readFile(new URL(`../${p}`, import.meta.url), "utf8");
 const require = createRequire(import.meta.url);
 const jsx = (type, props) => ({ type, props });
@@ -117,12 +120,15 @@ function fixture(source, exportName, initialProps, options = {}) {
     if (blocker) await blocker;
     if (name === "finishBulkTrainingSession" && options.finishError) throw options.finishError;
     if (fail) throw Error("Network request failed");
+    options.onMutation?.(name, ...args);
   };
   const queryClient = new QueryClient();
   queryClient.invalidateQueries = async (filter) => invalidations.push(filter.queryKey);
   const modules = {
     "@/lib/browser-data": browserData,
     "@/lib/workout-completion-sync": workoutCompletion,
+    "@/lib/source-sync": sourceSync,
+    "@/lib/source-query-keys": sourceKeys,
     react: {
       useState(initial) {
         const i = index++;
@@ -333,6 +339,93 @@ const finishAnyway = (f) => {
 };
 const finishCalls = (f) => f.calls.filter(([name]) => name === "finishBulkTrainingSession");
 const workoutDraftKey = "tempo:bulk-workout-draft:owner1:session1";
+
+test("acknowledged Finish reconciles fresh linked Planner and authoritative Streak observers", async (t) => {
+  const { client, planner, streak, state, calls, watch } = sourceObservers(t);
+  const linked = await watch(planner.plannedItemQueryOptions("owner1", "planned-workout"));
+  const inactive = planner.plannerUpcomingQueryOptions("owner1", "2026-10-03");
+  await watch(inactive, false);
+  const other = await watch(planner.plannedItemQueryOptions("other-profile", "planned-workout"));
+  const rings = await watch(streak.streakQueryOptions("owner"));
+  assert.equal(linked().sessionStatus, "in_progress");
+  assert.equal(rings().thisWeek.rings.find((r) => r.key === "train").state, "open");
+  const start = calls.length;
+  const f = fixture(
+    workoutSource,
+    "BulkWorkoutSessionView",
+    { session: session(), progression: {} },
+    {
+      modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+      onMutation(name) {
+        if (name === "finishBulkTrainingSession") {
+          state.workoutStatus = "completed";
+          state.trainClosed = true;
+        }
+      },
+    },
+  );
+  finishAnyway(f)();
+  await sourceTick();
+  assert.equal(finishCalls(f).length, 1);
+  assert.match(text(f.render()), /Workout saved/);
+  assert.deepEqual(
+    {
+      status: linked().sessionStatus,
+      staleUpcoming: client.getQueryState(inactive.queryKey).isInvalidated,
+      ring: rings().thisWeek.rings.find((r) => r.key === "train").state,
+      reads: calls
+        .slice(start)
+        .map(([kind, owner]) => [kind, owner])
+        .sort(),
+    },
+    {
+      status: "completed",
+      staleUpcoming: true,
+      ring: "closed",
+      reads: [
+        ["planned_activities", "owner1"],
+        ["recompute_streak", "owner"],
+      ],
+    },
+  );
+  assert.equal(other().sessionStatus, "in_progress");
+});
+
+for (const offline of [false, true]) {
+  test(`acknowledged Finish remains saved when Planner refresh is ${offline ? "offline" : "rejected"} and a read retry never finishes again`, async (t) => {
+    const { client, planner, state, calls, watch } = sourceObservers(t);
+    const linked = await watch(planner.plannedItemQueryOptions("owner1", "planned-workout"));
+    const online = onlineManager.isOnline();
+    t.after(() => onlineManager.setOnline(online));
+    const before = calls.length;
+    const f = fixture(
+      workoutSource,
+      "BulkWorkoutSessionView",
+      { session: session(), progression: {} },
+      {
+        modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+        onMutation(name) {
+          if (name !== "finishBulkTrainingSession") return;
+          state.workoutStatus = "completed";
+          if (offline) onlineManager.setOnline(false);
+          else state.plannerError = true;
+        },
+      },
+    );
+    finishAnyway(f)();
+    await sourceTick();
+    assert.match(text(f.render()), /Workout saved\. Some workout information couldn’t refresh/);
+    assert.equal(linked().sessionStatus, "in_progress");
+    assert.equal(calls.length - before, offline ? 0 : 1);
+    state.plannerError = false;
+    onlineManager.setOnline(true);
+    find(f.render(), "Refresh workout information").props.onClick();
+    await sourceTick();
+    assert.equal(linked().sessionStatus, "completed");
+    assert.equal(finishCalls(f).length, 1);
+    assert.equal(calls.length - before, offline ? 1 : 2);
+  });
+}
 
 test("reopening during Finish cannot dispatch newer input that the old acknowledgement would erase", async (t) => {
   const client = new QueryClient();
@@ -1355,12 +1448,7 @@ test("Phase 5 finish flushes RPE, prevents duplicate completion and invalidates 
   assert.ok(save >= 0 && save < f.calls.findIndex(([n]) => n === "finishBulkTrainingSession"));
   assert.equal(f.calls[save][2].rpe, 9.5);
   assert.equal(f.storage.has("tempo:bulk-workout-draft:owner1:session1"), false);
-  for (const key of [
-    "bulk-training-session",
-    "bulk-training-sessions",
-    "bulk-progression",
-    "bulk-progress-summary",
-  ])
+  for (const key of ["bulk-training-session", "bulk-training-sessions", "bulk-progression"])
     assert.ok(f.invalidations.some((k) => k[0] === key));
   assert.equal(f.destinations.length, 0); // confirmed refetch transitions this route to completion
   assert.match(text(f.render()), /Workout saved/);
@@ -1418,7 +1506,7 @@ test("acknowledged normalized Finish remains saved when refreshing workout reade
   );
   find(replacement.render(), "Refresh workout information").props.onClick();
   await new Promise(setImmediate);
-  assert.equal(refreshes, 10);
+  assert.equal(refreshes, 12);
   assert.equal(finishCalls(f).length, 1);
   assert.equal(finishCalls(replacement).length, 0);
   assert.doesNotMatch(text(replacement.render()), /couldn’t refresh/);

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
+import { captureSourceScope } from "@/lib/source-sync";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import {
   AlertDialog,
@@ -114,12 +115,13 @@ function PlannedItemContent({
 
   async function saveReschedule() {
     if (saving) return;
+    const scope = captureSourceScope(queryClient);
     setSaving(true);
     setError(null);
     try {
       await reschedulePlannedActivity(item.id, date, time || null);
-      await invalidatePlanner(queryClient);
-      setMode("view");
+      await invalidatePlanner(queryClient, profileId, scope);
+      if (scope.isCurrent()) setMode("view");
     } catch (rescheduleError) {
       // The chosen date/time stay in place for another try.
       setError(
@@ -132,12 +134,13 @@ function PlannedItemContent({
 
   async function remove() {
     if (saving) return;
+    const scope = captureSourceScope(queryClient);
     setSaving(true);
     setError(null);
     try {
       await deletePlannedActivity(item.id);
-      await invalidatePlanner(queryClient);
-      onClose();
+      await invalidatePlanner(queryClient, profileId, scope);
+      if (scope.isCurrent()) onClose();
     } catch (deleteError) {
       setError(userFacingError(deleteError, "delete this planned activity"));
     } finally {

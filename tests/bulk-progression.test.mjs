@@ -285,7 +285,8 @@ test("public progression integration is batched, derived and invalidated without
   assert.doesNotMatch(query, /progressionFor/);
   assert.match(training, /useBulkProgressionTargets/);
   assert.match(workout, /buildBulkNextSessionGuidance/);
-  assert.match(workout, /invalidateQueries\(\{ queryKey: \["bulk-progression"\] \}\)/);
+  assert.match(workout, /\["bulk-progression", profileId\]/);
+  assert.match(workout, /await refreshSourceReaders/);
   assert.match(legacy, /repDelta >= 2/);
   assert.match(legacy, /repDelta <= -3/);
 });

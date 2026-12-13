@@ -26,6 +26,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { DataError, Field, PendingLabel } from "@/components/ui-kit";
 import type { BulkMealPreset } from "@/lib/bulk-meal-presets";
 import {
+  captureSourceScope,
+  nutritionProgressKeysForDay,
+  refreshSourceReaders,
+} from "@/lib/source-sync";
+import { streakKey } from "@/lib/source-query-keys";
+import {
   createBulkMealPreset,
   bulkMealPresetsQueryKey,
   useBulkMealPresets,
@@ -109,15 +115,21 @@ export function BulkNutritionLog({
   const today = iso(new Date());
   const isFuture = selectedDate > today;
 
-  const invalidate = () =>
-    Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: bulkNutritionDayQueryKey(bulkProfileId, selectedDate),
-      }),
-      queryClient.invalidateQueries({ queryKey: ["bulk-progress-summary"] }),
-      queryClient.invalidateQueries({ queryKey: ["bulk-weekly-recommendation", bulkProfileId] }),
-      queryClient.invalidateQueries({ queryKey: ["goal-settings-dashboard", bulkProfileId] }),
-    ]);
+  const reconcile = (
+    scope: ReturnType<typeof captureSourceScope>,
+    caloriesChanged: boolean,
+    presetCreated = false,
+  ) =>
+    refreshSourceReaders(
+      queryClient,
+      [
+        bulkNutritionDayQueryKey(bulkProfileId, selectedDate),
+        ...nutritionProgressKeysForDay(queryClient, bulkProfileId, selectedDate),
+        ...(presetCreated ? [bulkMealPresetsQueryKey(bulkProfileId)] : []),
+        ...(scope.userId && caloriesChanged ? [streakKey(scope.userId)] : []),
+      ],
+      scope,
+    );
 
   const entries = dayQuery.data?.entries ?? EMPTY_ENTRIES;
   const targets = dayQuery.data?.day
@@ -149,12 +161,14 @@ export function BulkNutritionLog({
 
   const logPreset = async (presetId: string, requestId: string = crypto.randomUUID()) => {
     if (mutationBusy.current || isFuture) return;
+    const scope = captureSourceScope(queryClient);
     mutationBusy.current = true;
     setPending(`preset:${presetId}`);
     setError(null);
     try {
       await logBulkMealPreset(presetId, selectedDate, requestId);
-      await invalidate();
+      if (!scope.isCurrent()) return;
+      void reconcile(scope, true);
       setFailedPreset(null);
       toast.success("Meal logged");
     } catch (cause) {
@@ -168,6 +182,7 @@ export function BulkNutritionLog({
 
   const saveEntry = async () => {
     if (!editor || mutationBusy.current || isFuture) return;
+    const scope = captureSourceScope(queryClient);
     const result = validateNutritionEntryDraft(editor.draft);
     if (!result.input) {
       setError(result.errors[0] ?? "Check the entry and try again.");
@@ -199,9 +214,14 @@ export function BulkNutritionLog({
           editor.requestId,
           result.input.mealCategory ?? null,
         );
-        await queryClient.invalidateQueries({ queryKey: bulkMealPresetsQueryKey(bulkProfileId) });
       } else await createBulkNutritionEntry(selectedDate, editor.requestId, result.input);
-      await invalidate();
+      if (!scope.isCurrent()) return;
+      void reconcile(
+        scope,
+        (!!selectedPreset.current && !editor.entry) ||
+          (editor.entry?.calories ?? 0) !== result.input.calories,
+        saveQuick && !!savedQuickPreset.current,
+      );
       toast.success(editor.entry ? "Entry updated" : "Entry added");
       setEditor(null);
       if (mode === "add")
@@ -223,12 +243,14 @@ export function BulkNutritionLog({
 
   const removeEntry = async (entry: BulkNutritionEntry) => {
     if (mutationBusy.current || isFuture) return;
+    const scope = captureSourceScope(queryClient);
     mutationBusy.current = true;
     setPending(`delete:${entry.id}`);
     setError(null);
     try {
       await deleteBulkNutritionEntry(entry.id);
-      await invalidate();
+      if (!scope.isCurrent()) return;
+      void reconcile(scope, entry.calories > 0);
       toast.success("Entry deleted");
     } catch (cause) {
       setError(userFacingError(cause, "delete this entry"));

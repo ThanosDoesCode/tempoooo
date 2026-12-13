@@ -74,8 +74,9 @@ import {
   type BulkProgressionResult,
 } from "@/lib/bulk-progression";
 import { buildBulkNextSessionGuidance } from "@/lib/bulk-next-session-guidance";
+import { cachedSourceKeys, captureSourceScope, refreshSourceReaders } from "@/lib/source-sync";
+import { plannerKey, streakKey } from "@/lib/source-query-keys";
 import {
-  refreshWorkoutCompletion,
   observeWorkoutCompletion,
   publishWorkoutCompletion,
   readWorkoutCompletion,
@@ -460,10 +461,9 @@ export function BulkWorkoutSessionView({
       ...(includeDetail
         ? [queryClient.invalidateQueries({ queryKey: ["bulk-training-session", session.id] })]
         : []),
-      queryClient.invalidateQueries({ queryKey: ["bulk-training-session", "active"] }),
-      queryClient.invalidateQueries({ queryKey: ["bulk-training-sessions"] }),
-      queryClient.invalidateQueries({ queryKey: ["bulk-progression"] }),
-      queryClient.invalidateQueries({ queryKey: ["bulk-progress-summary"] }),
+      queryClient.invalidateQueries({
+        queryKey: ["bulk-training-session", "active", session.bulkProfileId],
+      }),
     ]);
   }
 
@@ -601,16 +601,26 @@ export function BulkWorkoutSessionView({
       phase: "saved",
       refresh: "refreshing",
     });
-    const synced = await refreshWorkoutCompletion(
+    const scope = captureSourceScope(queryClient);
+    const profileId = session.bulkProfileId;
+    const synced = await refreshSourceReaders(
       queryClient,
       [
         ["bulk-training-session", session.id],
-        ["bulk-training-session", "active"],
-        ["bulk-training-sessions"],
-        ["bulk-progression"],
-        ["bulk-progress-summary"],
+        ["bulk-training-session", "active", profileId],
+        ["bulk-training-sessions", "completed", profileId],
+        ["bulk-training-sessions", "completed-dates", profileId],
+        ["bulk-training-sessions", "completed-count", profileId],
+        ["bulk-progression", profileId],
+        ...cachedSourceKeys(queryClient, [
+          plannerKey(profileId),
+          ...(scope.userId ? [streakKey(scope.userId)] : []),
+        ]),
       ],
-      () => draftIsCurrent() && readCompletion() === refreshing,
+      {
+        ...scope,
+        isCurrent: () => draftIsCurrent() && scope.isCurrent() && readCompletion() === refreshing,
+      },
     );
     if (draftIsCurrent() && readCompletion() === refreshing)
       publishWorkoutCompletion(queryClient, session.id, {
@@ -621,6 +631,7 @@ export function BulkWorkoutSessionView({
 
   async function discard() {
     if (!canEdit() || addPending.current.size || removePending.current.size) return;
+    const scope = captureSourceScope(queryClient);
     publishWorkoutCompletion(queryClient, session.id, { phase: "discarding" });
     setOpenSetId(null);
     try {
@@ -647,6 +658,7 @@ export function BulkWorkoutSessionView({
     // Deletion is committed. Keep the terminal guard set even if leaving/refreshing fails.
     if (!draftIsCurrent()) return;
     publishWorkoutCompletion(queryClient, session.id, { phase: "discarded" });
+    void refreshSourceReaders(queryClient, [plannerKey(session.bulkProfileId)], scope);
     dirty.current.clear();
     clearOwnedDraft();
     onDiscarded?.();

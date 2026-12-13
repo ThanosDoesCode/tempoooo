@@ -1,4 +1,6 @@
 import * as navigation from "../src/lib/in-app-back.ts";
+import { QueryClient } from "@tanstack/react-query";
+import * as sourceSync from "../src/lib/source-sync.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -20,6 +22,7 @@ const compiled = ts.transpileModule(
   },
 ).outputText;
 function fixture(distance, duration = "", type = "run", storageThrows = false) {
+  const queryClient = new QueryClient();
   const values = [
     type,
     distance,
@@ -57,6 +60,7 @@ function fixture(distance, duration = "", type = "run", storageThrows = false) {
       },
     },
     require(name) {
+      if (name === "@/lib/source-sync") return sourceSync;
       if (name === "@/lib/in-app-back") return navigation;
       if (name.endsWith("HistoryBackLink")) return { HistoryBackLink: "HistoryBackLink" };
       if (name.endsWith("UnsavedSettingsDialog"))
@@ -82,8 +86,7 @@ function fixture(distance, duration = "", type = "run", storageThrows = false) {
           useRouter: () => undefined,
           useBlocker: () => ({ status: "idle" }),
         };
-      if (name === "@tanstack/react-query")
-        return { useQueryClient: () => ({ invalidateQueries: async () => {} }) };
+      if (name === "@tanstack/react-query") return { useQueryClient: () => queryClient };
       if (name === "@/lib/numeric") return numeric;
       if (name === "@/lib/duration") return durationLib;
       if (name === "@/lib/challenge-evidence")

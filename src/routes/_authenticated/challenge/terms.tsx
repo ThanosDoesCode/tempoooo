@@ -7,6 +7,7 @@ import { DataError, Note, PendingLabel } from "@/components/ui-kit";
 import { TermsCards } from "@/components/challenge-terms-view";
 import { useAuth } from "@/lib/auth";
 import { userFacingError } from "@/lib/network-errors";
+import { captureSourceScope, refreshRunStreak } from "@/lib/source-sync";
 import {
   leaveChallenge,
   useChallengeMembers,
@@ -70,10 +71,13 @@ function TermsContent({ challenge }: { challenge: Challenge }) {
   const [leaveError, setLeaveError] = useState<string | null>(null);
 
   const doLeave = async () => {
+    const scope = captureSourceScope(qc);
     setLeaving(true);
     setLeaveError(null);
     try {
       await leaveChallenge(challenge.id);
+      if (!scope.isCurrent()) return;
+      void refreshRunStreak(qc, scope);
       await qc.invalidateQueries({
         predicate: (query) => String(query.queryKey[0]).startsWith("challenge"),
       });

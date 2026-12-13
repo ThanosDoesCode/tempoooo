@@ -211,8 +211,10 @@ test("malformed cursors cannot inject filters; overview uses server totals, paym
   assert.match(history, /useActivitySummary/);
   assert.match(exportCard, /await fetchActivitiesForExport/);
   assert.doesNotMatch(money, /useActivities\(/);
-  assert.match(add, /invalidateQueries\(\{ queryKey: \["challenge-activities"\]/);
-  assert.match(detail, /invalidateQueries\(\{ queryKey: \["challenge-activities"\]/);
+  assert.match(add, /activityListKey = \["challenge-activities", challenge\.id\]/);
+  assert.match(add, /refreshSourceReaders\(\s*qc,\s*\[activityListKey/);
+  assert.match(detail, /\["challenge-activities", activity\.challenge_id\]/);
+  assert.match(detail, /refreshSourceReaders\(\s*qc,/);
 });
 
 test("dashboard initially fetches 5 plus sentinel, then 10 plus sentinel without skipping records", async () => {

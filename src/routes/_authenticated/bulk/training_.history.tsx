@@ -32,11 +32,17 @@ import { developmentErrorDiagnostic, userFacingError } from "@/lib/network-error
 import { refreshBulk, useActions, useAppData, useBulkMeta } from "@/lib/store";
 import { useActiveTrainingPlan } from "@/lib/training-plans-query";
 import { bulkPlanModeFor, useMemberships } from "@/lib/bulk-access";
-import { resolveWeeklyWorkoutTarget } from "@/lib/goal-metrics";
+import { mondayOf, resolveWeeklyWorkoutTarget } from "@/lib/goal-metrics";
 import { useAuth } from "@/lib/auth";
 import { historyDraftKey } from "@/lib/browser-data";
 import { refreshWorkoutCompletion } from "@/lib/workout-completion-sync";
 import { withStartupDeadline } from "@/lib/startup";
+import {
+  captureSourceScope,
+  legacyWorkoutTodayKeys,
+  refreshSourceReaders,
+} from "@/lib/source-sync";
+import { plannerKey, streakKey } from "@/lib/source-query-keys";
 
 export const Route = createFileRoute("/_authenticated/bulk/training_/history")({
   validateSearch: z.object({
@@ -81,18 +87,23 @@ function TrainingHistoryPage() {
       (!!search.legacy && row.legacy?.date === search.legacy),
   );
   const hasSelection = !!(search.session || search.legacy);
-  const refresh = () =>
-    Promise.all(
-      workoutHistoryInvalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-    );
-  const act = async (action: () => Promise<unknown>): Promise<boolean> => {
-    if (busy.current) return false;
+  const act = async (
+    action: (scope: ReturnType<typeof captureSourceScope>) => Promise<unknown>,
+    sessionId?: string,
+  ): Promise<boolean> => {
+    if (busy.current || !bulkId) return false;
+    const scope = captureSourceScope(queryClient, user?.id);
     busy.current = true;
     setPending(true);
     setError(null);
     try {
-      await action();
-      await refresh();
+      await action(scope);
+      if (!scope.isCurrent()) return false;
+      void refreshSourceReaders(
+        queryClient,
+        workoutHistoryInvalidationKeys(bulkId, sessionId),
+        scope,
+      );
       return true;
     } catch (cause) {
       developmentErrorDiagnostic("workout_history_action", cause);
@@ -109,13 +120,23 @@ function TrainingHistoryPage() {
     }
   };
   const saveTime = async (row: HistoryWorkout, date: string, start: string, end: string) => {
-    const ok = await act(async () => {
-      if (row.session) await correctCompletedBulkTrainingTime(row.session.id, date, start, end);
-      else {
+    const ok = await act(async (scope) => {
+      if (row.session) {
+        await correctCompletedBulkTrainingTime(row.session.id, date, start, end);
+        if (scope.userId && mondayOf(date) !== mondayOf(row.date))
+          void refreshSourceReaders(queryClient, [streakKey(scope.userId)], scope);
+      } else {
         await correctLegacyBulkWorkoutTime(row.date, date, start, end);
+        if (!scope.isCurrent() || !bulkId) return;
+        if (row.date !== date)
+          void refreshSourceReaders(
+            queryClient,
+            legacyWorkoutTodayKeys(queryClient, bulkId, [row.date, date]),
+            scope,
+          );
         await refreshBulk();
       }
-    });
+    }, row.session?.id);
     if (ok && row.legacy && hasSelection)
       await navigate({ to: "/bulk/training/history", search: { legacy: date }, replace: true });
     return ok;
@@ -160,25 +181,45 @@ function TrainingHistoryPage() {
             pending={pending}
             error={error}
             onRepeat={() =>
-              void act(async () => {
+              void act(async (scope) => {
                 const id = selected.session
                   ? await repeatCompletedBulkTrainingSession(selected.session.id, iso(new Date()))
                   : await repeatLegacyBulkWorkout(selected.date, iso(new Date()));
-                await navigate({ to: "/bulk/workout/$sessionId", params: { sessionId: id } });
+                if (scope.isCurrent())
+                  await navigate({ to: "/bulk/workout/$sessionId", params: { sessionId: id } });
               })
             }
             onDelete={() =>
-              void act(async () => {
-                if (selected.session) await deleteCompletedBulkTrainingSession(selected.session.id);
-                else {
+              void act(async (scope) => {
+                if (selected.session) {
+                  await deleteCompletedBulkTrainingSession(selected.session.id);
+                  void refreshSourceReaders(
+                    queryClient,
+                    [
+                      plannerKey(selected.session.bulkProfileId),
+                      ...(scope.userId ? [streakKey(scope.userId)] : []),
+                    ],
+                    scope,
+                  );
+                } else {
                   await deleteLegacyBulkWorkout(selected.date);
+                  if (!scope.isCurrent() || !bulkId) return;
+                  void refreshSourceReaders(
+                    queryClient,
+                    legacyWorkoutTodayKeys(queryClient, bulkId, [selected.date]),
+                    scope,
+                  );
                   await refreshBulk();
                 }
+                if (!scope.isCurrent()) return;
                 await navigate({ to: "/bulk/training/history", search: {}, replace: true });
-              })
+              }, selected.session?.id)
             }
             onSaveSet={(set) =>
-              act(() => correctCompletedBulkTrainingSet(selected.session!.id, set))
+              act(
+                () => correctCompletedBulkTrainingSet(selected.session!.id, set),
+                selected.session!.id,
+              )
             }
             onSaveTime={(date, start, end) => saveTime(selected, date, start, end)}
             legacyEditor={
@@ -188,14 +229,25 @@ function TrainingHistoryPage() {
                   data={data!}
                   date={selected.date}
                   cacheKey={historyDraftKey(user.id, bulkId, selected.date)}
-                  onSave={(workout, acknowledge) => saveWorkout(workout, user.id, acknowledge)}
+                  onSave={(workout, acknowledge) => {
+                    const scope = captureSourceScope(queryClient, user.id);
+                    return saveWorkout(workout, user.id, () => {
+                      acknowledge();
+                      if (workout.status !== data!.workouts[workout.date]?.status)
+                        void refreshSourceReaders(
+                          queryClient,
+                          legacyWorkoutTodayKeys(queryClient, bulkId, [workout.date]),
+                          scope,
+                        );
+                    });
+                  }}
                   onRefreshSaved={async (isCurrent, restoreProjection) => {
                     if (!isCurrent()) return false;
                     if (restoreProjection)
                       await withStartupDeadline(refreshBulk(), "workout history");
                     return refreshWorkoutCompletion(
                       queryClient,
-                      workoutHistoryInvalidationKeys,
+                      workoutHistoryInvalidationKeys(bulkId),
                       isCurrent,
                     );
                   }}
@@ -266,10 +318,17 @@ function TrainingHistoryPage() {
         pending={pending}
         discard
         onConfirm={() =>
-          void act(async () => {
-            if (active.data) await discardBulkTrainingSession(active.data.id);
-            setDiscardOpen(false);
-          })
+          void act(async (scope) => {
+            if (active.data) {
+              await discardBulkTrainingSession(active.data.id);
+              void refreshSourceReaders(
+                queryClient,
+                [plannerKey(active.data.bulkProfileId)],
+                scope,
+              );
+            }
+            if (scope.isCurrent()) setDiscardOpen(false);
+          }, active.data?.id)
         }
       />
     </AppShell>

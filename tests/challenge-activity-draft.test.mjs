@@ -6,6 +6,8 @@ import ts from "typescript";
 import * as numeric from "../src/lib/numeric.ts";
 import * as duration from "../src/lib/duration.ts";
 import * as navigation from "../src/lib/in-app-back.ts";
+import { QueryClient } from "@tanstack/react-query";
+import * as sourceSync from "../src/lib/source-sync.ts";
 
 const source = await readFile(
   new URL("../src/routes/_authenticated/challenge/add.tsx", import.meta.url),
@@ -34,6 +36,7 @@ const activity = (id, distance = 5) => ({
 // Execute the real form, including effect hydration/persistence and submit handlers.
 // Hook slots survive route-search changes; remount simulates navigation/reload.
 function fixture({ storage = new Map(), search = {}, activities = {}, fail = false } = {}) {
+  const queryClient = new QueryClient();
   let slots = [],
     index = 0,
     queued = [],
@@ -83,6 +86,7 @@ function fixture({ storage = new Map(), search = {}, activities = {}, fail = fal
       removeItem: (key) => storage.delete(key),
     },
     require(name) {
+      if (name === "@/lib/source-sync") return sourceSync;
       if (name === "react")
         return {
           useState(initial) {
@@ -144,8 +148,7 @@ function fixture({ storage = new Map(), search = {}, activities = {}, fail = fal
             "AlertDialogTitle",
           ].map((value) => [value, value]),
         );
-      if (name === "@tanstack/react-query")
-        return { useQueryClient: () => ({ invalidateQueries() {} }) };
+      if (name === "@tanstack/react-query") return { useQueryClient: () => queryClient };
       if (name === "@/lib/auth") return { useAuth: () => ({ user: { id: "user" } }) };
       if (name === "@/lib/in-app-back") return navigation;
       if (name === "@/lib/numeric") return numeric;

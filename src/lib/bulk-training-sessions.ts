@@ -528,13 +528,13 @@ export async function repeatCompletedBulkTrainingSession(
 }
 
 /** Refresh every existing history/PR/progression/Strength consumer after corrections/deletion. */
-export const workoutHistoryInvalidationKeys = [
-  ["bulk-training-session"],
-  ["bulk-training-sessions"],
-  ["bulk-personal-records"],
-  ["bulk-progression"],
-  ["bulk-progress-summary"],
-  ["goal-settings-dashboard"],
+export const workoutHistoryInvalidationKeys = (profileId: string, sessionId?: string) => [
+  ...(sessionId ? [["bulk-training-session", sessionId]] : []),
+  ["bulk-training-session", "active", profileId],
+  ["bulk-training-sessions", "completed", profileId],
+  ["bulk-training-sessions", "completed-dates", profileId],
+  ["bulk-training-sessions", "completed-count", profileId],
+  ["bulk-progression", profileId],
 ];
 
 export async function correctLegacyBulkWorkoutTime(

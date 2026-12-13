@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -52,6 +53,7 @@ const workout = (overrides = {}) =>
 function sheet(planned, { challengeStatus = "active", active = null, startResult = "s-new" } = {}) {
   const calls = [];
   const navigations = [];
+  const queryClient = new QueryClient();
   const ui = accountUI(
     "src/components/PlannedItemSheet.tsx",
     "PlannedItemSheet",
@@ -63,7 +65,7 @@ function sheet(planned, { challengeStatus = "active", active = null, startResult
         },
       },
       "@tanstack/react-query": {
-        useQueryClient: () => ({ invalidateQueries: async () => {} }),
+        useQueryClient: () => queryClient,
       },
       "@/components/ui/drawer": {
         Drawer: "Drawer",

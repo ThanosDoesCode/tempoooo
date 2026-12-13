@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { QueryClient } from "@tanstack/react-query";
 import * as types from "../src/lib/types.ts";
 import * as training from "../src/lib/training.ts";
 import * as calc from "../src/lib/calc.ts";
@@ -146,7 +147,9 @@ test("Legacy history autosave leaves inputs available during a deferred refresh"
   assert.equal(disabled, false, "background history refresh must not disable further edits");
 });
 
-function historyEditor(t, client, saveWorkout) {
+function historyEditor(t, overrides, saveWorkout) {
+  const client = new QueryClient();
+  client.invalidateQueries = overrides.invalidateQueries;
   const route = accountUI("src/routes/_authenticated/bulk/training_.history.tsx", "Route", {
     "@tanstack/react-query": { useQueryClient: () => client },
     "@tanstack/react-router": {
@@ -164,7 +167,7 @@ function historyEditor(t, client, saveWorkout) {
         data: [],
       }),
       useActiveBulkTrainingSession: () => ({ data: null }),
-      workoutHistoryInvalidationKeys: [["bulk-training-sessions"]],
+      workoutHistoryInvalidationKeys: () => [["bulk-training-sessions"]],
     },
     "@/lib/workout-history": history,
     "@/lib/calc": calc,

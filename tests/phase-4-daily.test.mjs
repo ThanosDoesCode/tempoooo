@@ -1,4 +1,8 @@
 import * as navigation from "../src/lib/in-app-back.ts";
+import { sourceObservers, tick as sourceTick } from "./source-sync-fixture.mjs";
+import { QueryClient } from "@tanstack/react-query";
+import * as sourceSync from "../src/lib/source-sync.ts";
+import * as sourceKeys from "../src/lib/source-query-keys.ts";
 import { presentationComponent } from "./presentation-component-fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -48,9 +52,14 @@ function fixture(source, exportName, props, options = {}) {
   const record = async (name, ...args) => {
     calls.push([name, ...args]);
     if (fail) throw new Error("Network request failed");
+    options.onMutation?.(name, ...args);
     return name === "createPreset" ? "created-preset" : undefined;
   };
+  const queryClient = new QueryClient();
+  queryClient.invalidateQueries = async (filter) => cache.push(filter.queryKey);
   const modules = {
+    "@/lib/source-sync": sourceSync,
+    "@/lib/source-query-keys": sourceKeys,
     react: {
       useState(initial) {
         const i = index++;
@@ -72,7 +81,7 @@ function fixture(source, exportName, props, options = {}) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "@tanstack/react-query": {
-      useQueryClient: () => ({ invalidateQueries: async (c) => cache.push(c.queryKey) }),
+      useQueryClient: () => queryClient,
     },
     "@tanstack/react-router": {
       useRouter: () => undefined,
@@ -287,6 +296,77 @@ test("Phase 4 failed check-in preserves values, stays on form and retries withou
   nodes(f.render(), (n) => n.props?.["aria-busy"] != null)[0].props.onClick();
   await new Promise((r) => setImmediate(r));
   assert.equal(f.destinations.length, 1);
+});
+
+test("Legacy check-in refreshes an already mounted bounded Today without a remount", async (t) => {
+  const { client, today, state, calls, watch } = sourceObservers(t);
+  const data = await watch({
+    ...today.bulkTodayQueryOptions("owner", checkProps.date),
+    staleTime: Infinity,
+  });
+  const other = await watch({
+    ...today.bulkTodayQueryOptions("another", checkProps.date),
+    staleTime: Infinity,
+  });
+  assert.equal(data().days[checkProps.date].sleepHours, 6);
+  const before = calls.length;
+  const f = fixture(
+    checkSource,
+    "DailyCheckIn",
+    { ...checkProps, publicGoal: false },
+    {
+      modules: {
+        "@tanstack/react-query": { useQueryClient: () => client },
+        "@/lib/store": {
+          useActions: () => ({
+            saveDay: async (_day, patch) => {
+              state.sleep = patch.sleepHours;
+            },
+          }),
+        },
+      },
+    },
+  );
+  nodes(f.render(), (n) => n.props?.["aria-label"] === "Sleep")[0].props.onChange({
+    target: { value: "7.5" },
+  });
+  nodes(f.render(), (n) => n.props?.["aria-busy"] != null)[0].props.onClick();
+  await sourceTick();
+  assert.deepEqual([data().days[checkProps.date].sleepHours, calls.length - before], [7.5, 4]);
+  assert.equal(other().days[checkProps.date].sleepHours, 6);
+});
+
+test("meal acknowledgement reconciles exactly one active Streak query despite two observers", async (t) => {
+  const { client, calls, state, streak, watch } = sourceObservers(t);
+  const rings = await watch(streak.streakQueryOptions("owner"));
+  const second = await watch(streak.streakQueryOptions("owner"));
+  const otherOptions = streak.streakQueryOptions("other");
+  const other = await watch(otherOptions, true, rings());
+  const before = calls.length;
+  const f = fixture(
+    mealSource,
+    "BulkNutritionLog",
+    { ...mealProps, mode: "add" },
+    {
+      presets: [preset],
+      modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+      onMutation(name) {
+        if (name === "logPreset") state.eatClosed = true;
+      },
+    },
+  );
+  find(f.render(), "NativeSelect").props.onChange({ target: { value: "preset" } });
+  find(f.render(), "NutritionEntryEditor").props.onSave();
+  await sourceTick();
+  assert.equal(f.calls.filter(([name]) => name === "logPreset").length, 1);
+  assert.equal(rings().thisWeek.rings.find((r) => r.key === "eat").state, "closed");
+  assert.equal(second(), rings());
+  assert.equal(other().thisWeek.rings.find((r) => r.key === "eat").state, "open");
+  assert.equal(client.getQueryState(otherOptions.queryKey).isInvalidated, false);
+  assert.deepEqual(
+    calls.slice(before).map(([name]) => name),
+    ["recompute_streak"],
+  );
 });
 
 test("Morning check-in keeps weight/sleep on the browser-local day and steps on the previous local day", async () => {

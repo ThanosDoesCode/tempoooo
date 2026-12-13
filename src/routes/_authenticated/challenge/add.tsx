@@ -23,6 +23,13 @@ import { normalizeDecimal, parseDecimal } from "@/lib/numeric";
 import { canonicalDuration, formatClock, parseDurationToSeconds } from "@/lib/duration";
 import { developmentErrorDiagnostic, userFacingError } from "@/lib/network-errors";
 import { invalidatePlanner, linkPlannedChallengeActivity } from "@/lib/planner-query";
+import {
+  activePlannerProfile,
+  captureSourceScope,
+  plannerActivitySourceKeys,
+  refreshRunStreak,
+  refreshSourceReaders,
+} from "@/lib/source-sync";
 import { reportLovableError } from "@/lib/lovable-error-reporting";
 import { safeStravaUrl } from "@/lib/safe-url";
 import { optimizeEvidenceImage } from "@/lib/challenge-evidence";
@@ -326,6 +333,8 @@ function AddActivity() {
 
   const submit = async () => {
     if (!challenge || !user || busy) return;
+    const scope = captureSourceScope(qc, user.id);
+    const activityListKey = ["challenge-activities", challenge.id];
     setValidationError(null);
     setRequestError(null);
     const replacingEvidence = files.length > 0;
@@ -401,7 +410,18 @@ function AddActivity() {
           .update({ ...fields, ...evidence })
           .eq("id", editId!);
         if (error) throw error;
+        if (!scope.isCurrent()) return;
         clearDraft();
+        const metricsChanged =
+          dist !== Number(original?.distance_km) || seconds !== original?.duration_seconds;
+        if (metricsChanged)
+          void refreshSourceReaders(
+            qc,
+            plannerActivitySourceKeys(qc, scope.userId, editId!, false),
+            scope,
+          );
+        if (metricsChanged || date !== original?.activity_date || type !== original?.activity_type)
+          void refreshRunStreak(qc, scope);
         if (replacingEvidence) {
           const oldPaths = [
             editQuery.data?.evidence_path,
@@ -415,8 +435,12 @@ function AddActivity() {
             }
           }
         }
-        void qc.invalidateQueries({ queryKey: ["challenge-activities"] });
-        void qc.invalidateQueries({ queryKey: ["challenge-activity", editId] });
+        if (!scope.isCurrent()) return;
+        void refreshSourceReaders(
+          qc,
+          [activityListKey, ["challenge-activity", editId, user.id]],
+          scope,
+        );
         toast.success("Activity updated.");
         void safeBack({ history: router?.history, navigate }, `/challenge/activity/${editId}`, {
           completed: true,
@@ -436,17 +460,20 @@ function AddActivity() {
         verification_source: "manual_strava_screenshot",
       });
       if (error) throw error;
+      if (!scope.isCurrent()) return;
       clearDraft();
-      void qc.invalidateQueries({ queryKey: ["challenge-activities"] });
+      void refreshSourceReaders(qc, [activityListKey], scope);
+      void refreshRunStreak(qc, scope);
       toast.success("Activity saved.");
       if (planned && activityId) {
         // Only after the real save succeeded. A failed link leaves the plan planned, never fake-complete.
         try {
-          await linkPlannedChallengeActivity(planned, activityId);
+          if (await linkPlannedChallengeActivity(planned, activityId))
+            void invalidatePlanner(qc, activePlannerProfile(qc, scope.userId), scope);
         } catch (linkError) {
           developmentErrorDiagnostic("planner_activity_link", linkError);
         }
-        void invalidatePlanner(qc);
+        if (!scope.isCurrent()) return;
         void navigate({ to: "/planner", search: { item: planned }, replace: true });
         return;
       }

@@ -3,9 +3,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { mondayOf } from "./goal-metrics";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
 import { DEFAULT_DATA, type DailyLog, type Targets, type Workout } from "./types";
-
-export const bulkTodayQueryKey = (profileId: string | null, today: string) =>
-  ["bulk-today", profileId, today] as const;
+import { bulkTodayQueryKey } from "./source-query-keys.ts";
+export { bulkTodayQueryKey } from "./source-query-keys.ts";
 
 type TodayData = {
   targets: Targets;

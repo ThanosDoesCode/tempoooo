@@ -12,13 +12,14 @@ import { inspectPrivateImage, STANDARD_PRIVATE_IMAGE_MIME_TYPES } from "./privat
 import { refreshActiveBulkTrainingBodyweight } from "./bulk-training-sessions";
 import { QUERY_ID_BATCH_SIZE, QUERY_PAGE_SIZE, readAllByKey } from "./query-pagination";
 import { parseISO } from "date-fns";
+import { bulkNutritionProgressKey } from "./source-query-keys.ts";
 
 export const bulkWeightQueryKey = (profileId: string) =>
   ["bulk-weight-entries", profileId] as const;
 export const bulkPhotoQueryKey = (profileId: string) =>
   ["bulk-progress-photos", profileId] as const;
 export const bulkProgressNutritionQueryKey = (profileId: string, from: string | null, to: string) =>
-  ["bulk-progress-summary", "nutrition", profileId, from, to] as const;
+  [...bulkNutritionProgressKey(profileId), from, to] as const;
 
 export type BulkCalorieReviewHistory = {
   baselineCalories: number | null;

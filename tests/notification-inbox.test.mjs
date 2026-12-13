@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { queryOptions } from "@tanstack/react-query";
+import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { accountUI, deferred } from "./account-ui-fixture.mjs";
 import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 
@@ -32,6 +32,11 @@ const invitation = {
 function inboxFixture({ fail = false, pending = null } = {}) {
   const query = { data: [invitation], isLoading: false, isError: false, refetch: async () => {} };
   const calls = [];
+  const queryClient = new QueryClient();
+  queryClient.invalidateQueries = async ({ queryKey }) => {
+    calls.push(["invalidate", queryKey]);
+    if (queryKey[0] === "challenge-invitations") query.data = [];
+  };
   const ui = accountUI(
     "src/components/ChallengeInvitations.tsx",
     "ChallengeInvitations",
@@ -41,12 +46,7 @@ function inboxFixture({ fail = false, pending = null } = {}) {
         ChallengeInvitationDetails: "InvitationDetails",
       },
       "@tanstack/react-query": {
-        useQueryClient: () => ({
-          invalidateQueries: async ({ queryKey }) => {
-            calls.push(["invalidate", queryKey]);
-            if (queryKey[0] === "challenge-invitations") query.data = [];
-          },
-        }),
+        useQueryClient: () => queryClient,
       },
       "@tanstack/react-router": { useNavigate: () => async (to) => calls.push(["navigate", to]) },
       "@/lib/privileged-rpcs.functions": {

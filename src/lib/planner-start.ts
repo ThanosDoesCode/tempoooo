@@ -8,6 +8,7 @@ import {
 import { developmentErrorDiagnostic, userFacingError } from "@/lib/network-errors";
 import type { PlannedActivity } from "@/lib/planner";
 import { invalidatePlanner, linkPlannedSession } from "@/lib/planner-query";
+import { captureSourceScope, refreshSourceReaders } from "@/lib/source-sync";
 
 /**
  * Start a planned current-plan workout through the EXISTING start path (or resume the active
@@ -25,6 +26,7 @@ export function usePlannedWorkoutStart(profileId: string | null) {
     if (starting.current || !item.planDayId || activeSession.isLoading || activeSession.error)
       return;
     starting.current = true;
+    const scope = captureSourceScope(queryClient);
     setPendingId(item.id);
     setError(null);
     try {
@@ -32,15 +34,22 @@ export function usePlannedWorkoutStart(profileId: string | null) {
         item.sessionId && item.sessionStatus === "in_progress"
           ? item.sessionId
           : (activeSession.data?.id ?? (await startBulkTrainingSession(item.planDayId)));
+      if (!scope.isCurrent()) return;
       if (!item.sessionId) {
         try {
-          await linkPlannedSession(item.id, sessionId);
+          if (await linkPlannedSession(item.id, sessionId))
+            void invalidatePlanner(queryClient, profileId, scope);
         } catch (linkError) {
           developmentErrorDiagnostic("planner_start_link", linkError);
         }
       }
-      await queryClient.invalidateQueries({ queryKey: ["bulk-training-session"] });
-      void invalidatePlanner(queryClient);
+      if (!scope.isCurrent()) return;
+      if (!activeSession.data && profileId)
+        void refreshSourceReaders(
+          queryClient,
+          [["bulk-training-session", "active", profileId]],
+          scope,
+        );
       await navigate({ to: "/bulk/workout/$sessionId", params: { sessionId } });
     } catch (startError) {
       setError(userFacingError(startError, "start your workout"));
