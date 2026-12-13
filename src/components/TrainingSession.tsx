@@ -47,6 +47,7 @@ import {
 } from "@/lib/training";
 import { cacheWorkoutDraft, clearWorkoutDraft, readWorkoutDraft } from "@/lib/workout-draft";
 import { captureAccountDraftGuard } from "@/lib/browser-data";
+import { workoutCompletionUnconfirmed } from "@/lib/workout-completion-sync";
 
 const inputClass =
   "num mt-1 min-h-11 w-full min-w-0 rounded-xl border border-input bg-elevated px-2 py-2 text-center text-base font-semibold outline-none focus:border-ring";
@@ -56,6 +57,7 @@ export function TrainingSession({
   date,
   cacheKey,
   onSave,
+  onRefreshSaved,
   onSaveSetupNote,
   onReorderExercises,
   onRemoveExercise,
@@ -64,7 +66,8 @@ export function TrainingSession({
   data: AppData;
   date: string;
   cacheKey: string;
-  onSave: (workout: Workout) => Promise<void>;
+  onSave: (workout: Workout, acknowledge: () => void) => Promise<boolean | void>;
+  onRefreshSaved?: (isCurrent: () => boolean, restoreProjection: boolean) => Promise<boolean>;
   onSaveSetupNote?: (exercise: string, note: string) => Promise<void>;
   onReorderExercises?: (split: SplitType, exerciseNames: string[]) => Promise<void>;
   onRemoveExercise?: (
@@ -81,6 +84,13 @@ export function TrainingSession({
     () => restored ?? data.workouts[date] ?? createWorkout(data, date, "Chest & Back"),
   );
   const current = useRef(workout);
+  const mounted = useRef(true);
+  const isCurrent = () => draftIsCurrent() && mounted.current;
+  const completionPending = useRef(false);
+  const refreshingSavedWorkout = useRef(false);
+  const projectionMissing = useRef(false);
+  const savedCompletion = useRef(workout.status === "completed" && !restored ? workout : null);
+  const [completionRefresh, setCompletionRefresh] = useState<"refreshing" | "failed" | null>(null);
   const revision = useRef(0);
   const failedAttempt = useRef<Workout | null>(null);
   const [sync, setSync] = useState<"saved" | "saving" | "unsaved" | "error">(
@@ -97,45 +107,104 @@ export function TrainingSession({
   const [restRunning, setRestRunning] = useState(false);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
+    mounted.current = true;
     const tick = () => setNow(new Date());
     const timer = setInterval(tick, 1000);
     document.addEventListener("visibilitychange", tick);
     return () => {
+      mounted.current = false;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
   }, []);
 
+  const synchronizeSavedWorkout = async () => {
+    if (!isCurrent() || refreshingSavedWorkout.current) return;
+    refreshingSavedWorkout.current = true;
+    setCompletionRefresh("refreshing");
+    let synced = !projectionMissing.current;
+    try {
+      if (onRefreshSaved) synced = await onRefreshSaved(isCurrent, projectionMissing.current);
+    } catch {
+      synced = false;
+    } finally {
+      refreshingSavedWorkout.current = false;
+    }
+    if (isCurrent()) {
+      if (synced) projectionMissing.current = false;
+      setCompletionRefresh(synced ? null : "failed");
+    }
+  };
+
   const persist = async (next: Workout, finishing = false) => {
-    if (readOnly || !draftIsCurrent()) return;
+    if (readOnly || !isCurrent() || completionPending.current) return;
+    if (finishing) {
+      completionPending.current = true;
+      setCompleting(true);
+    }
     const version = ++revision.current;
     const cached = finishing ? current.current : next;
     setSync("saving");
     setError("");
-    if (!finishing) setCacheError(!cacheWorkoutDraft(cacheKey, next));
-    try {
-      await onSave(next);
+    setCacheError(!cacheWorkoutDraft(cacheKey, cached));
+    let acknowledged = false;
+    const acknowledge = () => {
+      if (acknowledged) return;
+      acknowledged = true;
       if (version !== revision.current || !draftIsCurrent()) return;
       clearWorkoutDraft(cacheKey, cached);
+      if (!mounted.current) return;
       setSync("saved");
       failedAttempt.current = null;
       setCacheError(false);
       if (finishing) {
+        savedCompletion.current = next;
         current.current = next;
         setWorkout(next);
+        setCompleting(false);
+        setCompletionRefresh("refreshing");
         setRestRunning(false);
       }
+    };
+    try {
+      const projection = await onSave(next, acknowledge);
+      acknowledge();
+      if (version === revision.current && isCurrent()) {
+        projectionMissing.current = projection === false;
+        if (projectionMissing.current) setCompletionRefresh("failed");
+        else if (onRefreshSaved && finishing) await synchronizeSavedWorkout();
+        else if (onRefreshSaved) {
+          // Legacy edits already update the scoped store after acknowledgement.
+          // Revalidate the existing history readers without disabling the editor.
+          const currentSave = () => version === revision.current && isCurrent();
+          const synced = await onRefreshSaved(currentSave, false);
+          if (currentSave() && !refreshingSavedWorkout.current)
+            setCompletionRefresh(synced ? null : "failed");
+        } else if (finishing) setCompletionRefresh(null);
+      }
     } catch (reason) {
-      if (version === revision.current) {
+      if (version !== revision.current || !isCurrent()) return;
+      if (acknowledged) setCompletionRefresh("failed");
+      else {
         failedAttempt.current = next;
         setSync("error");
-        setError(reason instanceof Error ? reason.message : "Could not save this workout.");
+        setError(
+          finishing && workoutCompletionUnconfirmed(reason)
+            ? "Couldn’t confirm the workout was saved. Check your history before retrying."
+            : reason instanceof Error
+              ? reason.message
+              : "Could not save this workout.",
+        );
       }
     } finally {
-      if (finishing) setCompleting(false);
+      if (finishing) {
+        completionPending.current = false;
+        if (isCurrent()) setCompleting(false);
+      }
     }
   };
   const change = (next: Workout) => {
+    failedAttempt.current = null;
     current.current = next;
     setWorkout(next);
     void persist(next);
@@ -166,9 +235,13 @@ export function TrainingSession({
     !!workout.sessionNote ||
     workout.entries.some((e) => e.weight != null || !!notesPreview(e));
   const complete = () => {
+    if (!isCurrent() || completionPending.current || savedCompletion.current === current.current)
+      return;
     try {
-      const next = completeWorkout(current.current);
-      setCompleting(true);
+      const next =
+        failedAttempt.current?.status === "completed"
+          ? failedAttempt.current
+          : completeWorkout(current.current);
       void persist(next, true);
     } catch (reason) {
       setError((reason as Error).message);
@@ -218,7 +291,10 @@ export function TrainingSession({
         if (event.currentTarget.reportValidity() && !readOnly && !completing) complete();
       }}
     >
-      <fieldset disabled={readOnly || completing} className="min-w-0">
+      <fieldset
+        disabled={readOnly || completing || completionRefresh === "refreshing"}
+        className="min-w-0"
+      >
         <div className="mb-3 flex flex-wrap gap-1.5">
           {(Object.keys(EXERCISES) as SplitType[]).map((split) => (
             <button
@@ -320,6 +396,24 @@ export function TrainingSession({
           <p role="alert" className="mb-3 text-xs text-danger">
             Device storage is unavailable. Keep this page open until the save succeeds.
           </p>
+        ) : null}
+        {completionRefresh ? (
+          <div role="status" className="mb-3 rounded-xl bg-card p-3 text-xs text-muted-foreground">
+            {completionRefresh === "refreshing"
+              ? "Workout saved. Refreshing history…"
+              : onRefreshSaved
+                ? "Workout saved. Some workout information couldn’t refresh."
+                : "Workout saved. Reload this page to refresh your training data."}
+            {completionRefresh === "failed" && onRefreshSaved ? (
+              <button
+                type="button"
+                className="ml-2 min-h-11 underline"
+                onClick={() => void synchronizeSavedWorkout()}
+              >
+                Refresh history
+              </button>
+            ) : null}
+          </div>
         ) : null}
         <div className="space-y-3">
           {displayedExercises.map((def, exerciseIndex) => {
@@ -704,7 +798,9 @@ export function TrainingSession({
             </div>
           ) : null}
           <button
-            disabled={completing || metrics.workingSets === 0}
+            disabled={
+              completing || savedCompletion.current === workout || metrics.workingSets === 0
+            }
             className="min-h-11 w-full rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
             {completing

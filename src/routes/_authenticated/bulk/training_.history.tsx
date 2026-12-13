@@ -35,6 +35,8 @@ import { bulkPlanModeFor, useMemberships } from "@/lib/bulk-access";
 import { resolveWeeklyWorkoutTarget } from "@/lib/goal-metrics";
 import { useAuth } from "@/lib/auth";
 import { historyDraftKey } from "@/lib/browser-data";
+import { refreshWorkoutCompletion } from "@/lib/workout-completion-sync";
+import { withStartupDeadline } from "@/lib/startup";
 
 export const Route = createFileRoute("/_authenticated/bulk/training_/history")({
   validateSearch: z.object({
@@ -186,9 +188,16 @@ function TrainingHistoryPage() {
                   data={data!}
                   date={selected.date}
                   cacheKey={historyDraftKey(user.id, bulkId, selected.date)}
-                  onSave={async (workout) => {
-                    await saveWorkout(workout, user?.id);
-                    await refresh();
+                  onSave={(workout, acknowledge) => saveWorkout(workout, user.id, acknowledge)}
+                  onRefreshSaved={async (isCurrent, restoreProjection) => {
+                    if (!isCurrent()) return false;
+                    if (restoreProjection)
+                      await withStartupDeadline(refreshBulk(), "workout history");
+                    return refreshWorkoutCompletion(
+                      queryClient,
+                      workoutHistoryInvalidationKeys,
+                      isCurrent,
+                    );
                   }}
                 />
               ) : null

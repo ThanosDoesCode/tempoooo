@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { inspectPrivateImage } from "@/lib/private-image-upload";
+import { withStartupDeadline } from "@/lib/startup";
 import { createSaveQueue } from "./workout-save";
 import { QUERY_PAGE_SIZE, readAllByKey } from "./query-pagination";
 import {
@@ -447,7 +448,7 @@ export function useActions() {
   );
 
   const saveWorkout = useCallback(
-    async (workout: Workout, expectedUserId?: string) => {
+    async (workout: Workout, expectedUserId?: string, onAcknowledged?: () => void) => {
       if (!scope || !state || !bulkId || !canWrite())
         throw new Error("This workout cannot be edited.");
       assertCurrentBulkScope(scope);
@@ -459,25 +460,32 @@ export function useActions() {
         assertCurrentBulkScope(scope);
         if (bulkId !== id || !canWrite() || current.data.session?.user.id !== expectedUserId)
           throw new Error("Account or plan changed. Reopen Training before saving.");
-        const { error } = await supabase
+        const { error, status } = await supabase
           .from("bulk_workouts")
           .upsert(
             { bulk_profile_id: id, day: workout.date, payload: json(workout) },
             { onConflict: "bulk_profile_id,day" },
           );
-        if (error) throw new Error(error.message);
+        if (error) throw Object.assign(new Error(error.message), { status });
         // Completed totals use server-confirmed saves only.
-        if (scope !== snapshotScope) return;
-        const after = await supabase.auth.getSession();
-        if (
-          scope === snapshotScope &&
-          state &&
-          bulkId === id &&
-          after.data.session?.user.id === expectedUserId
-        ) {
-          state.workouts = { ...state.workouts, [workout.date]: workout };
-          emit();
+        if (scope !== snapshotScope) return false;
+        try {
+          onAcknowledged?.();
+          const after = await withStartupDeadline(supabase.auth.getSession(), "workout session");
+          if (
+            scope === snapshotScope &&
+            state &&
+            bulkId === id &&
+            after.data.session?.user.id === expectedUserId
+          ) {
+            state.workouts = { ...state.workouts, [workout.date]: workout };
+            emit();
+            return true;
+          }
+        } catch {
+          // Persistence was acknowledged. A session read can only affect this local projection.
         }
+        return false;
       });
     },
     [scope],

@@ -2,10 +2,12 @@ import { captureAccountDraftGuard } from "@/lib/browser-data";
 import { HistoryBackLink } from "./HistoryBackLink";
 import { safeBack } from "@/lib/in-app-back";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -72,6 +74,14 @@ import {
   type BulkProgressionResult,
 } from "@/lib/bulk-progression";
 import { buildBulkNextSessionGuidance } from "@/lib/bulk-next-session-guidance";
+import {
+  refreshWorkoutCompletion,
+  observeWorkoutCompletion,
+  publishWorkoutCompletion,
+  readWorkoutCompletion,
+  type WorkoutCompletion,
+  workoutCompletionUnconfirmed,
+} from "@/lib/workout-completion-sync";
 
 type SetDraft = EditableSessionSet;
 
@@ -145,34 +155,70 @@ function draftStorageKey(session: BulkTrainingSession) {
   return `tempo:bulk-workout-draft:${session.bulkProfileId}:${session.id}`;
 }
 
-function readLocalDrafts(session: BulkTrainingSession, serverDrafts: Record<string, SetDraft>) {
-  if (typeof window === "undefined") return serverDrafts;
+function readLocalDraft(session: BulkTrainingSession) {
+  if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(draftStorageKey(session));
-    if (!raw) return serverDrafts;
-    const saved = JSON.parse(raw) as Record<string, SetDraft>;
-    return Object.fromEntries(
-      Object.entries(serverDrafts).map(([id, value]) => [
-        id,
-        saved[id]?.id === id ? saved[id] : value,
-      ]),
-    );
+    return window.localStorage.getItem(draftStorageKey(session));
   } catch {
-    return serverDrafts;
+    return null;
   }
+}
+
+function parseLocalDraft(raw: string | null): Record<string, SetDraft> {
+  try {
+    return raw ? ((JSON.parse(raw) as Record<string, SetDraft>) ?? {}) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalDrafts(session: BulkTrainingSession, raw: string | null) {
+  const restored = parseLocalDraft(raw);
+  return Object.fromEntries(
+    session.exercises.flatMap((exercise) =>
+      exercise.sets.map((set) => {
+        const draft = restored[set.id];
+        return [set.id, draft?.id === set.id ? draft : toDraft(set)];
+      }),
+    ),
+  );
+}
+
+function retainedSetSummary(session: BulkTrainingSession, raw: string) {
+  const logged = parseLocalDraft(raw);
+  return session.exercises.flatMap((exercise) =>
+    exercise.sets.flatMap((set) => {
+      const draft = logged[set.id];
+      if (draft?.id !== set.id || JSON.stringify(draft) === JSON.stringify(toDraft(set))) return [];
+      const measurement = (weight: number | null, reps: number | null) =>
+        `${weight ?? "—"} kg × ${reps ?? "—"} reps`;
+      const load =
+        exercise.executionMode === "unilateral"
+          ? `L ${measurement(draft.leftWeight, draft.leftReps)}, R ${measurement(draft.rightWeight, draft.rightReps)}`
+          : measurement(draft.bilateralWeight, draft.bilateralReps);
+      return [
+        {
+          id: set.id,
+          label: `${exercise.name}, set ${set.order}: ${load}${draft.rpe == null ? "" : ` · RPE ${draft.rpe}`}${draft.setType === "normal" ? "" : ` · ${draft.setType}`}`,
+        },
+      ];
+    }),
+  );
 }
 
 function writeLocalDrafts(session: BulkTrainingSession, drafts: Record<string, SetDraft>) {
-  if (typeof window === "undefined") return;
+  const raw = JSON.stringify(drafts);
   try {
-    window.localStorage.setItem(draftStorageKey(session), JSON.stringify(drafts));
+    window.localStorage.setItem(draftStorageKey(session), raw);
+    return raw;
   } catch {
     // The server remains authoritative when private browsing blocks local storage.
+    return null;
   }
 }
 
-function clearLocalDrafts(session: BulkTrainingSession) {
-  if (typeof window === "undefined") return;
+function clearLocalDrafts(session: BulkTrainingSession, expected: string | null) {
+  if (expected === null || readLocalDraft(session) !== expected) return;
   try {
     window.localStorage.removeItem(draftStorageKey(session));
   } catch {
@@ -192,15 +238,26 @@ export function BulkWorkoutSessionView({
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const [draftIsCurrent] = useState(captureAccountDraftGuard);
-  const [drafts, setDrafts] = useState<Record<string, SetDraft>>(() =>
-    readLocalDrafts(
-      session,
-      Object.fromEntries(
-        session.exercises.flatMap((exercise) => exercise.sets.map((set) => [set.id, toDraft(set)])),
-      ),
-    ),
+  const subscribeCompletion = useCallback(
+    (notify: () => void) => observeWorkoutCompletion(queryClient, session.id, notify),
+    [queryClient, session.id],
   );
+  const readCompletion = () => readWorkoutCompletion(queryClient, session.id);
+  const completion = useSyncExternalStore(subscribeCompletion, readCompletion, () => undefined);
+  const latestSession = useRef(session);
+  latestSession.current = session;
+  const [draftIsCurrent] = useState(captureAccountDraftGuard);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [initialDraft] = useState(() => readLocalDraft(session));
+  const ownedDraft = useRef(initialDraft);
+  const restorePending = useRef(true);
+  const [drafts, setDrafts] = useState(() => readLocalDrafts(session, initialDraft));
   const draftsRef = useRef(drafts);
   const dirty = useRef(new Set<string>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -208,8 +265,8 @@ export function BulkWorkoutSessionView({
   const [saving, setSaving] = useState(new Set<string>());
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
   const saveErrorsRef = useRef(saveErrors);
-  const [finishing, setFinishing] = useState(false);
-  const [discarding, setDiscarding] = useState(false);
+  const finishing = completion?.phase === "pending";
+  const discarding = completion?.phase === "discarding" || completion?.phase === "discarded";
   const [finishDialog, setFinishDialog] = useState(false);
   const [discardDialog, setDiscardDialog] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
@@ -219,12 +276,33 @@ export function BulkWorkoutSessionView({
   const [activeExerciseIndex, setActiveExerciseIndex] = useState(0);
   const confirmingSets = useRef(new Set<string>());
   const [restDeadline, setRestDeadline] = useState<number | null>(null);
-  const terminalPending = useRef(false);
-  const discardStarted = useRef(false);
   const addPending = useRef(new Set<string>());
   const removePending = useRef(new Set<string>());
   draftsRef.current = drafts;
   saveErrorsRef.current = saveErrors;
+
+  function isCompleted() {
+    return (
+      latestSession.current.status === "completed" ||
+      queryClient.getQueryData<BulkTrainingSession>(["bulk-training-session", session.id])
+        ?.status === "completed"
+    );
+  }
+
+  function canPersistSets(attempt?: WorkoutCompletion) {
+    if (!draftIsCurrent() || isCompleted()) return false;
+    const state = readCompletion();
+    return !state || state.phase === "rejected" || (state.phase === "pending" && state === attempt);
+  }
+
+  function canEdit() {
+    return mounted.current && canPersistSets();
+  }
+
+  function clearOwnedDraft() {
+    clearLocalDrafts(session, ownedDraft.current);
+    ownedDraft.current = null;
+  }
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
@@ -232,9 +310,24 @@ export function BulkWorkoutSessionView({
   }, []);
 
   useEffect(() => {
+    if (!restorePending.current || !canPersistSets()) return;
+    restorePending.current = false;
+    const raw = readLocalDraft(session);
+    const restored = readLocalDrafts(session, raw);
+    ownedDraft.current = raw;
+    for (const id of dirty.current) {
+      const current = draftsRef.current[id];
+      if (current) restored[id] = current;
+    }
+    draftsRef.current = restored;
+    setDrafts(restored);
     const restoredIds = session.exercises.flatMap((exercise) =>
       exercise.sets
-        .filter((set) => JSON.stringify(draftsRef.current[set.id]) !== JSON.stringify(toDraft(set)))
+        .filter(
+          (set) =>
+            !dirty.current.has(set.id) &&
+            JSON.stringify(restored[set.id]) !== JSON.stringify(toDraft(set)),
+        )
         .map((set) => set.id),
     );
     if (!restoredIds.length) return;
@@ -246,9 +339,17 @@ export function BulkWorkoutSessionView({
       );
     });
     setSaving((value) => new Set([...value, ...restoredIds]));
-    // Only the authorized session's initial server snapshot is compared.
+    // A replacement mounts read-only while another editor owns Finish. If that
+    // attempt is rejected, compare its restored values before rearming autosave.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.id]);
+  }, [session.id, completion?.phase === "rejected"]);
+
+  useEffect(() => {
+    if (session.status !== "completed" && completion?.phase !== "saved") return;
+    timers.current.forEach(clearTimeout);
+    timers.current.clear();
+    dirty.current.clear();
+  }, [session.status, completion?.phase]);
 
   useEffect(() => {
     setDrafts((current) => {
@@ -272,28 +373,35 @@ export function BulkWorkoutSessionView({
     return () => {
       document.removeEventListener("visibilitychange", flushOnHide);
       currentTimers.forEach(clearTimeout);
-      currentDirty.forEach((id) => void persist(id));
+      currentDirty.forEach((id) => void persist(id, undefined, true));
     };
     // The refs hold the latest drafts and pending writes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
-  async function persist(setId: string) {
+  async function persist(setId: string, attempt?: WorkoutCompletion, leaving = false) {
     timers.current.delete(setId);
-    if (discardStarted.current || !draftIsCurrent()) return;
-    const draft = draftsRef.current[setId];
-    if (!draft || !dirty.current.has(setId)) return;
+    const canDispatch = () => (mounted.current || attempt || leaving) && canPersistSets(attempt);
+    if (!canDispatch()) return;
     const existing = pending.current.get(setId);
     if (existing) await existing;
-    if (discardStarted.current || !draftIsCurrent()) return;
+    if (!canDispatch()) return;
+    const draft = draftsRef.current[setId];
+    if (!draft || !dirty.current.has(setId)) return;
     const write = (async () => {
       setSaving((value) => new Set(value).add(setId));
       try {
         await saveBulkTrainingSet(session.id, draft);
         if (!draftIsCurrent()) return;
         if (draftsRef.current[setId] === draft) dirty.current.delete(setId);
-        if (dirty.current.size === 0) clearLocalDrafts(session);
-        else writeLocalDrafts(session, draftsRef.current);
+        const phase = readCompletion()?.phase;
+        if (
+          dirty.current.size === 0 &&
+          phase !== "saved" &&
+          phase !== "discarded" &&
+          !isCompleted()
+        )
+          clearOwnedDraft();
         delete saveErrorsRef.current[setId];
         setSaveErrors((value) => {
           const next = { ...value };
@@ -318,14 +426,14 @@ export function BulkWorkoutSessionView({
   }
 
   function update(setId: string, patch: Partial<SetDraft>) {
-    if (terminalPending.current || !draftIsCurrent()) return;
+    if (!canEdit()) return;
     const next = {
       ...draftsRef.current,
       [setId]: { ...draftsRef.current[setId]!, ...patch },
     };
     draftsRef.current = next;
     setDrafts(next);
-    writeLocalDrafts(session, next);
+    ownedDraft.current = writeLocalDrafts(session, next);
     dirty.current.add(setId);
     setSaving((value) => new Set(value).add(setId));
     const old = timers.current.get(setId);
@@ -336,11 +444,11 @@ export function BulkWorkoutSessionView({
     );
   }
 
-  async function flushAll() {
-    if (discardStarted.current) return;
+  async function flushAll(attempt?: WorkoutCompletion) {
+    if (!canPersistSets(attempt)) return;
     timers.current.forEach(clearTimeout);
     timers.current.clear();
-    await Promise.all([...dirty.current].map(persist));
+    await Promise.all([...dirty.current].map((id) => persist(id, attempt)));
     await Promise.all([...pending.current.values()]);
     if (Object.keys(saveErrorsRef.current).length)
       throw new Error("Some sets still need to be saved.");
@@ -360,15 +468,17 @@ export function BulkWorkoutSessionView({
   }
 
   async function addSet(exerciseId: string) {
-    if (terminalPending.current || addPending.current.has(exerciseId)) return;
+    if (!canEdit() || addPending.current.has(exerciseId)) return;
     addPending.current.add(exerciseId);
     setAdding((current) => new Set(current).add(exerciseId));
     try {
       await flushAll();
+      if (!canEdit()) return;
       await addBulkTrainingSet(session.id, exerciseId);
       await refresh();
     } catch (error) {
-      toast.error(userFacingError(error, "add another set", { inputPreserved: true }));
+      if (canEdit())
+        toast.error(userFacingError(error, "add another set", { inputPreserved: true }));
     } finally {
       addPending.current.delete(exerciseId);
       setAdding((current) => {
@@ -380,7 +490,7 @@ export function BulkWorkoutSessionView({
   }
 
   async function removeSet(setId: string) {
-    if (terminalPending.current || removePending.current.has(setId)) return;
+    if (!canEdit() || removePending.current.has(setId)) return;
     removePending.current.add(setId);
     setRemoving((current) => new Set(current).add(setId));
     const wasDirty = dirty.current.has(setId);
@@ -389,15 +499,18 @@ export function BulkWorkoutSessionView({
       if (timer) clearTimeout(timer);
       timers.current.delete(setId);
       await removeBulkTrainingSet(session.id, setId);
+      if (!canEdit()) return;
       setOpenSetId(null);
       dirty.current.delete(setId);
       const nextDrafts = { ...draftsRef.current };
       delete nextDrafts[setId];
       draftsRef.current = nextDrafts;
       setDrafts(nextDrafts);
-      if (draftIsCurrent()) writeLocalDrafts(session, nextDrafts);
+      if (readLocalDraft(session) === ownedDraft.current)
+        ownedDraft.current = writeLocalDrafts(session, nextDrafts);
       await refresh();
     } catch (error) {
+      if (!canEdit()) return;
       if (wasDirty) {
         dirty.current.add(setId);
         timers.current.set(
@@ -417,41 +530,99 @@ export function BulkWorkoutSessionView({
   }
 
   async function finish(confirmIncomplete: boolean) {
-    if (terminalPending.current || addPending.current.size || removePending.current.size) return;
-    terminalPending.current = true;
-    setOpenSetId(null);
-    setFinishing(true);
-    try {
-      await flushAll();
-      if (!draftIsCurrent()) return;
-      await finishBulkTrainingSession(session.id, confirmIncomplete);
-      if (!draftIsCurrent()) return;
-      clearLocalDrafts(session);
-      await refresh();
-      if (!draftIsCurrent()) return;
-      toast.success("Workout completed");
-      setRestDeadline(null);
-    } catch (error) {
-      toast.error(userFacingError(error, "finish your workout", { inputPreserved: true }));
-    } finally {
-      terminalPending.current = false;
-      setFinishing(false);
-      setFinishDialog(false);
-    }
-  }
-
-  async function discard() {
+    const phase = readCompletion()?.phase;
     if (
       !draftIsCurrent() ||
-      terminalPending.current ||
+      !mounted.current ||
+      isCompleted() ||
+      (phase && phase !== "rejected" && phase !== "uncertain") ||
       addPending.current.size ||
       removePending.current.size
     )
       return;
-    terminalPending.current = true;
-    discardStarted.current = true;
+    const attempt = publishWorkoutCompletion(queryClient, session.id, { phase: "pending" });
+    const ownsAttempt = () => draftIsCurrent() && readCompletion() === attempt;
     setOpenSetId(null);
-    setDiscarding(true);
+    setFinishDialog(false);
+    let dispatched = false;
+    try {
+      await flushAll(attempt);
+      if (!ownsAttempt()) return;
+      if (isCompleted()) {
+        publishWorkoutCompletion(queryClient, session.id, { phase: "saved", refresh: "ready" });
+        return;
+      }
+      dispatched = true;
+      await finishBulkTrainingSession(session.id, confirmIncomplete);
+    } catch (error) {
+      if (!ownsAttempt()) return;
+      const uncertain = dispatched && workoutCompletionUnconfirmed(error);
+      publishWorkoutCompletion(queryClient, session.id, {
+        phase: uncertain ? "uncertain" : "rejected",
+      });
+      if (!uncertain && mounted.current)
+        toast.error(userFacingError(error, "finish your workout", { inputPreserved: true }));
+      return;
+    }
+    if (!ownsAttempt()) return;
+    const saved = publishWorkoutCompletion(queryClient, session.id, {
+      phase: "saved",
+      refresh: "refreshing",
+    });
+    if (!dirty.current.size) clearOwnedDraft();
+    if (mounted.current) {
+      setRestDeadline(null);
+      toast.success("Workout completed");
+    }
+
+    const activeKey = ["bulk-training-session", "active", session.bulkProfileId];
+    try {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["bulk-training-session", session.id], exact: true }),
+        queryClient.cancelQueries({ queryKey: activeKey, exact: true }),
+      ]);
+    } catch {
+      if (draftIsCurrent() && readCompletion() === saved)
+        publishWorkoutCompletion(queryClient, session.id, { phase: "saved", refresh: "failed" });
+      return;
+    }
+    if (!draftIsCurrent()) return;
+    queryClient.setQueryData<BulkTrainingSession | null>(activeKey, (current) =>
+      current?.id === session.id ? null : current,
+    );
+    await synchronizeCompletion(saved);
+  }
+
+  async function synchronizeCompletion(initial?: WorkoutCompletion) {
+    const state = readCompletion();
+    if (!draftIsCurrent() || state?.phase !== "saved") return;
+    if (state.refresh === "refreshing" && state !== initial) return;
+    const refreshing = publishWorkoutCompletion(queryClient, session.id, {
+      phase: "saved",
+      refresh: "refreshing",
+    });
+    const synced = await refreshWorkoutCompletion(
+      queryClient,
+      [
+        ["bulk-training-session", session.id],
+        ["bulk-training-session", "active"],
+        ["bulk-training-sessions"],
+        ["bulk-progression"],
+        ["bulk-progress-summary"],
+      ],
+      () => draftIsCurrent() && readCompletion() === refreshing,
+    );
+    if (draftIsCurrent() && readCompletion() === refreshing)
+      publishWorkoutCompletion(queryClient, session.id, {
+        phase: "saved",
+        refresh: synced ? "ready" : "failed",
+      });
+  }
+
+  async function discard() {
+    if (!canEdit() || addPending.current.size || removePending.current.size) return;
+    publishWorkoutCompletion(queryClient, session.id, { phase: "discarding" });
+    setOpenSetId(null);
     try {
       timers.current.forEach(clearTimeout);
       timers.current.clear();
@@ -460,8 +631,7 @@ export function BulkWorkoutSessionView({
       await discardBulkTrainingSession(session.id);
     } catch (error) {
       if (!draftIsCurrent()) return;
-      discardStarted.current = false;
-      terminalPending.current = false;
+      publishWorkoutCompletion(queryClient, session.id, { phase: "rejected" });
       // The deletion failed: retain drafts and resume their normal autosave path.
       dirty.current.forEach((id) =>
         timers.current.set(
@@ -470,15 +640,15 @@ export function BulkWorkoutSessionView({
         ),
       );
       toast.error(userFacingError(error, "discard your workout", { inputPreserved: true }));
-      setDiscarding(false);
       setDiscardDialog(false);
       return;
     }
 
     // Deletion is committed. Keep the terminal guard set even if leaving/refreshing fails.
     if (!draftIsCurrent()) return;
+    publishWorkoutCompletion(queryClient, session.id, { phase: "discarded" });
     dirty.current.clear();
-    clearLocalDrafts(session);
+    clearOwnedDraft();
     onDiscarded?.();
     const detailKey = ["bulk-training-session", session.id];
     const activeKey = ["bulk-training-session", "active", session.bulkProfileId];
@@ -576,13 +746,75 @@ export function BulkWorkoutSessionView({
       strip.scrollLeft = left + indicator.offsetWidth - strip.clientWidth;
   }, [activeIndex]);
 
+  const completionRefresh = completion?.phase === "saved" ? completion.refresh : null;
+  const retainedDraft =
+    completionRefresh || session.status === "completed" ? readLocalDraft(session) : null;
+  if (
+    completionRefresh === "failed" ||
+    retainedDraft ||
+    (session.status !== "completed" && completionRefresh)
+  ) {
+    const retainedSets = retainedDraft ? retainedSetSummary(session, retainedDraft) : [];
+    return (
+      <div className="space-y-3">
+        {session.status === "completed" ? <CompletedWorkout session={session} /> : null}
+        <Card>
+          <p role="status" className="text-sm font-medium">
+            {completionRefresh === "failed"
+              ? "Workout saved. Some workout information couldn’t refresh."
+              : completionRefresh === "refreshing"
+                ? "Workout saved. Refreshing workout information…"
+                : "Workout saved."}
+          </p>
+          {completionRefresh && completionRefresh !== "refreshing" ? (
+            <Button
+              variant="ghost"
+              className="min-h-11"
+              onClick={() => void synchronizeCompletion()}
+            >
+              Refresh workout information
+            </Button>
+          ) : null}
+          {retainedDraft ? (
+            <details className="mt-2 text-sm text-muted-foreground">
+              <summary className="disclosure-summary min-h-11 py-3">
+                Review unsaved set edits kept on this device
+                <ChevronDown
+                  className="disclosure-chevron text-muted-foreground"
+                  aria-hidden="true"
+                />
+              </summary>
+              <p>
+                These values may be missing from the saved workout. Compare them with Training
+                History before making corrections.
+              </p>
+              {retainedSets.length > 0 ? (
+                <ul className="mt-2 space-y-1">
+                  {retainedSets.map((set) => (
+                    <li key={set.id}>{set.label}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2">
+                  The stored values could not be matched to different sets in this view.
+                </p>
+              )}
+            </details>
+          ) : null}
+          {session.status !== "completed" ? (
+            <HistoryBackLink fallback="/bulk/training" fallbackLabel="Training" />
+          ) : null}
+        </Card>
+      </div>
+    );
+  }
   if (session.status === "completed") return <CompletedWorkout session={session} />;
 
   const restSeconds =
     restDeadline == null ? 0 : Math.max(0, Math.ceil((restDeadline - clock) / 1000));
   async function confirmSet(exercise: BulkTrainingSessionExercise, set: BulkTrainingSet) {
     if (
-      terminalPending.current ||
+      !canEdit() ||
       confirmingSets.current.has(set.id) ||
       !isSessionSetComplete(draftsRef.current[set.id] ?? toDraft(set), exercise)
     )
@@ -590,6 +822,7 @@ export function BulkWorkoutSessionView({
     confirmingSets.current.add(set.id);
     try {
       await persist(set.id);
+      if (!canEdit()) return;
       if (saveErrorsRef.current[set.id] || dirty.current.has(set.id)) return;
       setRestDeadline(Date.now() + 120_000);
       setClock(Date.now());
@@ -606,6 +839,17 @@ export function BulkWorkoutSessionView({
   }
   return (
     <div className="space-y-3 pb-[calc(184px+env(safe-area-inset-bottom))]">
+      {completion?.phase === "uncertain" ? (
+        <p role="alert" className="rounded-xl bg-card p-3 text-sm text-muted-foreground">
+          Couldn’t confirm completion. Reopen this workout to check its status, or try Finish again
+          when connected.
+        </p>
+      ) : null}
+      {completion?.phase === "rejected" ? (
+        <p role="status" className="rounded-xl bg-card p-3 text-sm text-muted-foreground">
+          The last workout action failed. You can continue logging or try again.
+        </p>
+      ) : null}
       <header
         ref={workoutHeader}
         className="sticky top-[env(safe-area-inset-top,0px)] z-20 -mx-5 border-b border-border bg-background/95 px-5 py-1 backdrop-blur"
@@ -665,7 +909,10 @@ export function BulkWorkoutSessionView({
           ))}
         </div>
       </header>
-      <fieldset disabled={finishing || discarding} className="min-w-0">
+      <fieldset
+        disabled={finishing || discarding || completion?.phase === "uncertain"}
+        className="min-w-0"
+      >
         {session.exercises.map((exercise, exerciseIndex) => (
           <section
             key={exercise.id}
@@ -879,7 +1126,7 @@ export function BulkWorkoutSessionView({
           />
         </div>
       </div>
-      <AlertDialog open={finishDialog} onOpenChange={setFinishDialog}>
+      <AlertDialog open={finishDialog && !finishing && !discarding} onOpenChange={setFinishDialog}>
         <AlertDialogContent className="w-[calc(100%-2rem)] max-w-sm gap-3 rounded-[20px] p-4 sm:rounded-[20px]">
           <AlertDialogHeader className="space-y-1 sm:text-center">
             <AlertDialogTitle className="text-base leading-6">
@@ -910,7 +1157,7 @@ export function BulkWorkoutSessionView({
                 setFinishDialog(false);
                 setDiscardDialog(true);
               }}
-              disabled={finishing || discarding}
+              disabled={finishing || discarding || completion?.phase === "uncertain"}
             >
               Discard workout
             </button>

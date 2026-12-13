@@ -220,7 +220,7 @@ function TrainingPage() {
             data={data}
             date={date}
             cacheKey={`training-draft:${user.id}:${bulkId}:${date}`}
-            onSave={(workout) => saveWorkout(workout, user.id)}
+            onSave={(workout, acknowledge) => saveWorkout(workout, user.id, acknowledge)}
             onSaveSetupNote={async (exercise, note) => {
               const notes = { ...(data.targets.exerciseSetupNotes ?? {}) };
               if (note) notes[exercise] = note;

@@ -6,17 +6,25 @@ import ts from "typescript";
 import { DEFAULT_DATA } from "../src/lib/types.ts";
 import { createSaveQueue } from "../src/lib/workout-save.ts";
 import * as pagination from "../src/lib/query-pagination.ts";
+import * as startup from "../src/lib/startup.ts";
+import { deferred } from "./account-ui-fixture.mjs";
 const compiled = ts.transpileModule(
   await readFile(new URL("../src/lib/store.ts", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
 ).outputText;
-async function fixture() {
+async function fixture({ verifyAfterWrite } = {}) {
   let fail = false,
     uid = "user-a",
-    gate = null;
+    gate = null,
+    committed = false;
   const calls = [];
   const supabase = {
-    auth: { getSession: async () => ({ data: { session: { user: { id: uid } } } }) },
+    auth: {
+      getSession: async () => {
+        if (committed && verifyAfterWrite) return verifyAfterWrite();
+        return { data: { session: { user: { id: uid } } } };
+      },
+    },
     async rpc(name, args) {
       calls.push({ name, args });
       if (gate) await gate;
@@ -44,6 +52,7 @@ async function fixture() {
           calls.push(row);
           if (gate) await gate;
           if (fail) return { error: { message: "offline" } };
+          committed = true;
           return { error: null };
         },
       };
@@ -60,6 +69,7 @@ async function fixture() {
           inspectPrivateImage: async () => ({ mimeType: "image/jpeg", extension: "jpg" }),
         };
       if (name === "./workout-save") return { createSaveQueue };
+      if (name === "@/lib/startup") return startup;
       if (name === "./query-pagination") return pagination;
       if (name === "./types") return { DEFAULT_DATA };
       throw new Error(name);
@@ -100,6 +110,19 @@ test("workout saves update completed data only after backend acknowledgement", a
   release();
   await save;
   assert.equal(f.api.useAppData().workouts[w.date].status, "completed");
+});
+test("Legacy upsert acknowledgement precedes the session verification and survives verification failure", async () => {
+  const verification = deferred();
+  const f = await fixture({ verifyAfterWrite: () => verification.promise });
+  let acknowledgements = 0;
+  const save = f.api.useActions().saveWorkout(w, "user-a", () => acknowledgements++);
+  await new Promise(setImmediate);
+  assert.equal(acknowledgements, 1);
+  assert.equal(f.api.useAppData().workouts[w.date], undefined);
+  verification.reject(new Error("session read failed"));
+  assert.equal(await save, false);
+  assert.equal(f.api.useAppData().workouts[w.date], undefined);
+  assert.equal(f.calls.length, 1);
 });
 test("failed completion rejects and never counts as a completed saved workout", async () => {
   const f = await fixture();

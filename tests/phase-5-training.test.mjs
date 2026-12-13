@@ -1,7 +1,14 @@
 import * as browserData from "../src/lib/browser-data.ts";
 import { resetUserScopedQueries } from "../src/lib/query-cancellation.ts";
+import * as workoutCompletion from "../src/lib/workout-completion-sync.ts";
 import * as navigation from "../src/lib/in-app-back.ts";
-import { QueryClient, QueryObserver, isCancelledError } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryObserver,
+  isCancelledError,
+  onlineManager,
+  focusManager,
+} from "@tanstack/react-query";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -16,6 +23,7 @@ import * as guidance from "../src/lib/bulk-next-session-guidance.ts";
 import * as overviewPresentation from "../src/lib/workout-overview-presentation.ts";
 import { EXERCISE_MUSCLE_CATEGORIES, MUSCLE_GROUPS } from "../src/lib/exercise-library.ts";
 import { isFocusScreen, LOG_ACTIONS } from "../src/lib/main-navigation.ts";
+import { deferred } from "./account-ui-fixture.mjs";
 const read = (p) => readFile(new URL(`../${p}`, import.meta.url), "utf8");
 const require = createRequire(import.meta.url);
 const jsx = (type, props) => ({ type, props });
@@ -103,14 +111,18 @@ function fixture(source, exportName, initialProps, options = {}) {
     effects = [],
     timers = new Map(),
     intervals = new Map(),
-    storage = new Map(options.storage ?? []);
+    storage = options.sharedStorage ?? new Map(options.storage ?? []);
   const record = async (name, ...args) => {
     calls.push([name, ...args]);
     if (blocker) await blocker;
+    if (name === "finishBulkTrainingSession" && options.finishError) throw options.finishError;
     if (fail) throw Error("Network request failed");
   };
+  const queryClient = new QueryClient();
+  queryClient.invalidateQueries = async (filter) => invalidations.push(filter.queryKey);
   const modules = {
     "@/lib/browser-data": browserData,
+    "@/lib/workout-completion-sync": workoutCompletion,
     react: {
       useState(initial) {
         const i = index++;
@@ -129,11 +141,28 @@ function fixture(source, exportName, initialProps, options = {}) {
         index++;
         return fn();
       },
+      useCallback(fn) {
+        index++;
+        return fn;
+      },
+      useSyncExternalStore(subscribe, getSnapshot) {
+        const i = index++;
+        if (!slots[i]) {
+          slots[i] = { notifications: 0 };
+          effects.push(() => {
+            slots[i].cleanup = subscribe(() => slots[i].notifications++);
+          });
+        }
+        return getSnapshot();
+      },
       useEffect(fn, deps) {
         const i = index++;
         const prev = slots[i];
         if (!prev || deps?.some((d, j) => d !== prev.deps?.[j])) {
-          effects.push(fn);
+          effects.push(() => {
+            prev?.cleanup?.();
+            slots[i].cleanup = fn();
+          });
           slots[i] = { deps };
         }
       },
@@ -147,11 +176,7 @@ function fixture(source, exportName, initialProps, options = {}) {
       createFileRoute: () => (config) => config,
     },
     "@tanstack/react-query": {
-      useQueryClient: () => ({
-        invalidateQueries: async (q) => invalidations.push(q.queryKey),
-        cancelQueries: async () => {},
-        setQueryData() {},
-      }),
+      useQueryClient: () => queryClient,
     },
     sonner: {
       toast: { success: (m) => calls.push(["success", m]), error: (m) => calls.push(["error", m]) },
@@ -269,6 +294,10 @@ function fixture(source, exportName, initialProps, options = {}) {
     destinations,
     storage,
     intervals,
+    timers,
+    get notifications() {
+      return slots.reduce((total, slot) => total + (slot?.notifications ?? 0), 0);
+    },
     tick() {
       intervals.forEach(({ fn }) => fn());
     },
@@ -280,6 +309,9 @@ function fixture(source, exportName, initialProps, options = {}) {
     },
     runEffects() {
       effects.splice(0).forEach((fn) => fn());
+    },
+    unmount() {
+      slots.forEach((slot) => slot?.cleanup?.());
     },
     async flushTimers() {
       const pending = [...timers.values()];
@@ -294,6 +326,242 @@ function fixture(source, exportName, initialProps, options = {}) {
 }
 const setRows = (tree) =>
   nodes(tree, (n) => typeof n.type === "function" && n.type.name === "WorkoutSetRow");
+const finishAnyway = (f) => {
+  find(f.render(), "Finish").props.onClick();
+  return nodes(f.render(), (n) => n.type === "AlertDialogAction" && text(n) === "Finish anyway")[0]
+    .props.onClick;
+};
+const finishCalls = (f) => f.calls.filter(([name]) => name === "finishBulkTrainingSession");
+const workoutDraftKey = "tempo:bulk-workout-draft:owner1:session1";
+
+test("reopening during Finish cannot dispatch newer input that the old acknowledgement would erase", async (t) => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const storage = new Map();
+  const held = deferred();
+  const props = { session: session(), progression: {} };
+  const options = {
+    sharedStorage: storage,
+    modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+  };
+  const original = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  original.setBlocker(held.promise);
+  finishAnyway(original)();
+  await new Promise(setImmediate);
+  assert.equal(finishCalls(original).length, 1);
+  original.unmount();
+  const reopened = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const reopenedText = text(reopened.render());
+  reopened.runEffects();
+  setRows(reopened.render())[0]?.props.onChange({ bilateralWeight: 42, bilateralReps: 10 });
+  const draftBefore = storage.get(workoutDraftKey);
+  held.resolve();
+  await new Promise(setImmediate);
+  const reopenedAfter = text(reopened.render());
+  assert.ok(reopened.notifications > 0, "the mounted replacement received cache notifications");
+  reopened.setFail(true);
+  await reopened.flushTimers();
+  const observation = {
+    pending: reopenedText.includes("Finishing"),
+    draftBefore: draftBefore?.includes("42") ?? false,
+    saved: reopenedAfter.includes("Workout saved"),
+    dispatchedAfterFinish: reopened.calls.filter(([name]) => name === "saveBulkTrainingSet").length,
+    draftAfter: storage.has(workoutDraftKey),
+  };
+  assert.deepEqual(observation, {
+    pending: true,
+    draftBefore: false,
+    saved: true,
+    dispatchedAfterFinish: 0,
+    draftAfter: false,
+  });
+});
+
+test("the shared Finish boundary precedes set flush and prevents an already-open confirmation from dispatching twice", async (t) => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const props = { session: session(), progression: {} };
+  const options = {
+    sharedStorage: new Map(),
+    modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+  };
+  const first = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const second = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const secondConfirm = finishAnyway(second);
+  second.runEffects();
+  setRows(first.render())[0].props.onChange({ bilateralWeight: 42, bilateralReps: 10 });
+  const firstConfirm = finishAnyway(first);
+  first.runEffects();
+  const held = deferred();
+  first.setBlocker(held.promise);
+  firstConfirm();
+  secondConfirm();
+  await new Promise(setImmediate);
+  assert.equal(first.calls.filter(([name]) => name === "saveBulkTrainingSet").length, 1);
+  assert.equal(finishCalls(first).length, 0);
+  assert.equal(second.calls.length, 0);
+  assert.match(text(second.render()), /Finishing/);
+  assert.equal(workoutCompletion.readWorkoutCompletion(client, "session1").phase, "pending");
+  first.unmount();
+  held.resolve();
+  await new Promise(setImmediate);
+  assert.equal(finishCalls(first).length, 1);
+  assert.equal(second.calls.length, 0);
+  assert.match(text(second.render()), /Workout saved/);
+  assert.equal(options.sharedStorage.has(workoutDraftKey), false);
+  second.unmount();
+});
+
+test("acknowledgement leaves conflicting draft values and fences queued autosave, add, remove and discard callbacks", async (t) => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const props = { session: session(), progression: {} };
+  const storage = new Map();
+  const options = {
+    sharedStorage: storage,
+    modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+  };
+  const original = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const complete = finishAnyway(original);
+  original.runEffects();
+  const other = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const edit = setRows(other.render())[0].props;
+  const add = find(other.render(), "Add set").props.onClick;
+  const discard = discardConfirmation(other).props.onClick;
+  edit.onChange({ bilateralWeight: 42, bilateralReps: 10 });
+  const queued = [...other.timers.values()][0];
+  const conflicting = storage.get(workoutDraftKey);
+  assert.match(conflicting, /"bilateralWeight":42/);
+  const held = deferred();
+  original.setBlocker(held.promise);
+  complete();
+  await new Promise(setImmediate);
+  assert.equal(finishCalls(original).length, 1);
+  held.resolve();
+  await new Promise(setImmediate);
+  other.render();
+  other.runEffects();
+  queued();
+  edit.onRetry();
+  edit.onChange({ rpe: 9 });
+  edit.onRemove();
+  add();
+  discard({ preventDefault() {} });
+  await other.flushTimers();
+  assert.equal(other.calls.length, 0);
+  assert.equal(storage.get(workoutDraftKey), conflicting);
+  const saved = session({ status: "completed", completedAt: "2026-10-03T11:00:00Z" });
+  other.update({ ...props, session: saved });
+  assert.match(text(other.render()), /Review unsaved set edits kept on this device/);
+  assert.match(text(other.render()), /42/);
+  other.runEffects();
+  assert.equal(storage.get(workoutDraftKey), conflicting);
+  assert.ok(nodes(other.render(), (n) => n.type?.name === "CompletedWorkout").length);
+});
+
+test("a replacement editor can continue and finish after the old editor's confirmed rejection", async (t) => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const props = { session: session(), progression: {} };
+  const options = { modules: { "@tanstack/react-query": { useQueryClient: () => client } } };
+  const original = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const pending = deferred();
+  original.setBlocker(pending.promise);
+  const finish = finishAnyway(original);
+  original.runEffects();
+  finish();
+  await new Promise(setImmediate);
+  original.unmount();
+  const reopened = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  assert.match(text(reopened.render()), /Finishing/);
+  reopened.runEffects();
+  pending.reject(Object.assign(new Error("confirmed rejection"), { status: 400 }));
+  await new Promise(setImmediate);
+  assert.match(text(reopened.render()), /You can continue logging or try again/);
+  assert.equal(workoutCompletion.readWorkoutCompletion(client, "session1").phase, "rejected");
+  setRows(reopened.render())[0].props.onChange({ bilateralWeight: 42, bilateralReps: 10 });
+  assert.ok(reopened.storage.has(workoutDraftKey));
+  finishAnyway(reopened)();
+  await new Promise(setImmediate);
+  assert.equal(finishCalls(original).length, 1);
+  assert.equal(
+    original.calls.some(([kind]) => kind === "error"),
+    false,
+  );
+  assert.equal(finishCalls(reopened).length, 1);
+  assert.equal(reopened.calls.filter(([kind]) => kind === "saveBulkTrainingSet").length, 1);
+  assert.equal(reopened.storage.has(workoutDraftKey), false);
+  assert.match(text(reopened.render()), /Workout saved/);
+  reopened.unmount();
+});
+
+test("a replacement recovers the original unsaved set if the pre-Finish flush fails", async (t) => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const props = { session: session(), progression: {} };
+  const options = {
+    sharedStorage: new Map(),
+    modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+  };
+  const original = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  setRows(original.render())[0].props.onChange({ bilateralWeight: 42, bilateralReps: 10 });
+  const finish = finishAnyway(original);
+  original.runEffects();
+  const held = deferred();
+  original.setBlocker(held.promise);
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(finishCalls(original).length, 0);
+  original.unmount();
+
+  const replacement = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  assert.match(text(replacement.render()), /Finishing/);
+  replacement.runEffects();
+  held.reject(new Error("set write failed"));
+  await new Promise(setImmediate);
+  replacement.render();
+  replacement.runEffects();
+  assert.equal(finishCalls(original).length, 0);
+  assert.equal(setRows(replacement.render())[0].props.draft.bilateralWeight, 42);
+  await replacement.flushTimers();
+  assert.equal(replacement.calls.filter(([name]) => name === "saveBulkTrainingSet").length, 1);
+  assert.equal(options.sharedStorage.has(workoutDraftKey), false);
+  replacement.unmount();
+});
+
+test("completion entries survive idle garbage collection, skip refetch, and clear with the account scope", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 5 } } });
+  t.after(() => client.clear());
+  const observed = [];
+  const stop = workoutCompletion.observeWorkoutCompletion(client, "session1", () => {
+    observed.push(workoutCompletion.readWorkoutCompletion(client, "session1")?.phase);
+  });
+  const first = workoutCompletion.publishWorkoutCompletion(client, "session1", {
+    phase: "pending",
+  });
+  client.setQueryData(["ordinary-idle"], true);
+  t.mock.timers.tick(100);
+  assert.equal(client.getQueryData(["ordinary-idle"]), undefined);
+  assert.equal(workoutCompletion.readWorkoutCompletion(client, "session1"), first);
+  assert.equal(workoutCompletion.readWorkoutCompletion(client, "different-workout"), undefined);
+  workoutCompletion.publishWorkoutCompletion(client, "session1", {
+    phase: "saved",
+    refresh: "ready",
+  });
+  await client.refetchQueries(
+    { queryKey: workoutCompletion.workoutCompletionKey("session1"), type: "all" },
+    { throwOnError: true },
+  );
+  t.mock.timers.tick(100);
+  assert.equal(workoutCompletion.readWorkoutCompletion(client, "session1").phase, "saved");
+  resetUserScopedQueries(client);
+  assert.equal(workoutCompletion.readWorkoutCompletion(client, "session1"), undefined);
+  assert.equal(observed.at(-1), undefined);
+  assert.ok(observed.includes("pending"));
+  assert.ok(observed.includes("saved"));
+  stop();
+});
 
 test("active workout keeps one header Finish and a pinned rest/navigation dock without duplicate finish controls", () => {
   const f = fixture(workoutSource, "BulkWorkoutSessionView", {
@@ -595,6 +863,10 @@ test("a stale discard acknowledgement cannot republish cache or navigate after t
 
 test("navigation/refresh failures after committed discard are never reported as failed deletion", async () => {
   for (const failNavigation of [true, false]) {
+    const client = new QueryClient();
+    client.invalidateQueries = async () => {
+      if (!failNavigation) throw new Error("refresh failed");
+    };
     const f = fixture(
       workoutSource,
       "BulkWorkoutSessionView",
@@ -609,13 +881,7 @@ test("navigation/refresh failures after committed discard are never reported as 
             Link: "Link",
           },
           "@tanstack/react-query": {
-            useQueryClient: () => ({
-              cancelQueries: async () => {},
-              setQueryData() {},
-              invalidateQueries: async () => {
-                if (!failNavigation) throw new Error("refresh failed");
-              },
-            }),
+            useQueryClient: () => client,
           },
         },
       },
@@ -1097,7 +1363,291 @@ test("Phase 5 finish flushes RPE, prevents duplicate completion and invalidates 
   ])
     assert.ok(f.invalidations.some((k) => k[0] === key));
   assert.equal(f.destinations.length, 0); // confirmed refetch transitions this route to completion
+  assert.match(text(f.render()), /Workout saved/);
+  assert.equal(find(f.render(), "Finish"), undefined);
 });
+
+test("acknowledged normalized Finish remains saved when refreshing workout readers rejects", async () => {
+  let refreshes = 0;
+  let failRefresh = true;
+  const client = new QueryClient();
+  client.invalidateQueries = async () => {
+    refreshes++;
+    if (failRefresh) throw new Error("refresh failed");
+  };
+  const f = fixture(
+    workoutSource,
+    "BulkWorkoutSessionView",
+    { session: session(), progression: {} },
+    {
+      modules: {
+        "@tanstack/react-query": {
+          useQueryClient: () => client,
+        },
+      },
+    },
+  );
+  const confirm = finishAnyway(f);
+  confirm();
+  await new Promise(setImmediate);
+  assert.equal(f.calls.filter(([name]) => name === "finishBulkTrainingSession").length, 1);
+  assert.equal(
+    f.calls.some(
+      ([kind, message]) => kind === "error" && message === "Save failed. Input preserved.",
+    ),
+    false,
+    JSON.stringify(f.calls),
+  );
+  assert.ok(
+    f.calls.some(([kind, message]) => kind === "success" && message === "Workout completed"),
+  );
+  assert.match(text(f.render()), /Workout saved\. Some workout information couldn’t refresh/);
+  assert.equal(find(f.render(), "Finish"), undefined);
+  const saved = session({ status: "completed", completedAt: "2026-10-03T11:00:00Z" });
+  f.update({ session: saved, progression: {} });
+  const summary = nodes(f.render(), (n) => n.type?.name === "CompletedWorkout")[0];
+  assert.equal(summary.props.session, saved);
+  confirm();
+  failRefresh = false;
+  f.unmount();
+  const replacement = fixture(
+    workoutSource,
+    "BulkWorkoutSessionView",
+    { session: saved, progression: {} },
+    { modules: { "@tanstack/react-query": { useQueryClient: () => client } } },
+  );
+  find(replacement.render(), "Refresh workout information").props.onClick();
+  await new Promise(setImmediate);
+  assert.equal(refreshes, 10);
+  assert.equal(finishCalls(f).length, 1);
+  assert.equal(finishCalls(replacement).length, 0);
+  assert.doesNotMatch(text(replacement.render()), /couldn’t refresh/);
+});
+
+test("offline immediately after normalized acknowledgement leaves a saved workout and stale readers", async (t) => {
+  const client = new QueryClient();
+  const wasOnline = onlineManager.isOnline();
+  onlineManager.setOnline(false);
+  t.after(() => {
+    onlineManager.setOnline(wasOnline);
+    client.clear();
+  });
+  const value = session();
+  const activeKey = ["bulk-training-session", "active", value.bulkProfileId];
+  const detailKey = ["bulk-training-session", value.id];
+  client.setQueryData(activeKey, value);
+  client.setQueryData(detailKey, value);
+  const f = fixture(
+    workoutSource,
+    "BulkWorkoutSessionView",
+    { session: value, progression: {} },
+    {
+      storage: [[workoutDraftKey, "{}"]],
+      modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+    },
+  );
+  finishAnyway(f)();
+  await new Promise(setImmediate);
+  const completion = workoutCompletion.readWorkoutCompletion(client, value.id);
+  assert.equal(completion.phase, "saved");
+  assert.equal(completion.refresh, "failed");
+  assert.equal(client.getQueryData(activeKey), null);
+  assert.equal(
+    client.getQueryData(detailKey).status,
+    "in_progress",
+    "never fabricate completed detail",
+  );
+  assert.equal(client.getQueryState(detailKey).isInvalidated, true);
+  assert.equal(f.storage.has(workoutDraftKey), false);
+  assert.match(text(f.render()), /Workout saved\. Some workout information couldn’t refresh/);
+  assert.doesNotMatch(text(f.render()), /Finishing/);
+  assert.equal(finishCalls(f).length, 1);
+});
+
+test("paused post-acknowledgement retry leaves Finish terminal even if the viewer unmounts and returns", async (t) => {
+  const client = new QueryClient();
+  const wasFocused = focusManager.isFocused();
+  focusManager.setFocused(false);
+  const value = session();
+  const key = ["bulk-training-session", value.id];
+  client.setQueryData(key, value);
+  const readStarted = deferred();
+  const readResult = deferred();
+  const observer = new QueryObserver(client, {
+    queryKey: key,
+    staleTime: Infinity,
+    retry: 1,
+    retryDelay: 0,
+    queryFn: () => {
+      readStarted.resolve();
+      return readResult.promise;
+    },
+  });
+  const pause = deferred();
+  const stop = observer.subscribe((result) => {
+    if (result.fetchStatus === "paused") pause.resolve();
+  });
+  t.after(() => {
+    stop();
+    client.clear();
+    focusManager.setFocused(wasFocused);
+  });
+  const props = { session: value, progression: {} };
+  const options = { modules: { "@tanstack/react-query": { useQueryClient: () => client } } };
+  const f = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  const confirm = finishAnyway(f);
+  f.runEffects();
+  confirm();
+  await readStarted.promise;
+  assert.match(text(f.render()), /Workout saved\. Refreshing/);
+  readResult.reject(new Error("network interruption"));
+  await pause.promise;
+  await new Promise(setImmediate);
+  assert.match(text(f.render()), /couldn’t refresh/);
+  f.unmount();
+  const reopened = fixture(workoutSource, "BulkWorkoutSessionView", props, options);
+  assert.match(text(reopened.render()), /Workout saved/);
+  assert.equal(find(reopened.render(), "Finish"), undefined);
+  assert.equal(finishCalls(f).length, 1);
+  assert.equal(f.destinations.length, 0);
+});
+
+test("a hung post-acknowledgement query reaches its read deadline without trapping Finish", async (t) => {
+  const client = new QueryClient();
+  const value = session();
+  const key = ["bulk-training-session", value.id];
+  const readStarted = deferred();
+  const slowRead = deferred();
+  client.setQueryData(key, value);
+  const observer = new QueryObserver(client, {
+    queryKey: key,
+    staleTime: Infinity,
+    queryFn: () => {
+      readStarted.resolve();
+      return slowRead.promise;
+    },
+  });
+  const stop = observer.subscribe(() => {});
+  t.after(() => {
+    stop();
+    client.clear();
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(
+    workoutSource,
+    "BulkWorkoutSessionView",
+    { session: value, progression: {} },
+    {
+      modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+    },
+  );
+  finishAnyway(f)();
+  await readStarted.promise;
+  assert.match(text(f.render()), /Workout saved\. Refreshing/);
+  t.mock.timers.tick(8_000);
+  await new Promise(setImmediate);
+  assert.match(text(f.render()), /Workout saved\. Some workout information couldn’t refresh/);
+  assert.equal(finishCalls(f).length, 1);
+  assert.equal(find(f.render(), "Finish"), undefined);
+  f.unmount();
+  slowRead.resolve({ ...value, status: "completed", completedAt: "2026-10-03T11:00:00Z" });
+  await new Promise(setImmediate);
+  assert.equal(client.getQueryData(key).status, "completed");
+  assert.equal(f.destinations.length, 0);
+  assert.deepEqual(
+    f.calls.filter(([name]) => name === "success" || name === "error"),
+    [["success", "Workout completed"]],
+  );
+});
+
+for (const [status, ambiguous] of [
+  [400, false],
+  [503, true],
+]) {
+  test(`Finish response ${status} preserves drafts without claiming an acknowledgement`, async (t) => {
+    const client = new QueryClient();
+    t.after(() => client.clear());
+    const f = fixture(
+      workoutSource,
+      "BulkWorkoutSessionView",
+      { session: session(), progression: {} },
+      {
+        finishError: Object.assign(new Error("Finish response"), { status }),
+        storage: [[workoutDraftKey, "{}"]],
+        modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+      },
+    );
+    finishAnyway(f)();
+    await new Promise(setImmediate);
+    assert.equal(finishCalls(f).length, 1);
+    assert.equal(
+      f.calls.some(([name]) => name === "success"),
+      false,
+    );
+    assert.equal(
+      f.calls.some(([name]) => name === "error"),
+      !ambiguous,
+    );
+    assert.equal(text(f.render()).includes("Couldn’t confirm completion"), ambiguous);
+    assert.equal(
+      workoutCompletion.readWorkoutCompletion(client, "session1").phase,
+      ambiguous ? "uncertain" : "rejected",
+    );
+    assert.equal(f.storage.get(workoutDraftKey), "{}");
+    assert.ok(find(f.render(), "Finish"));
+  });
+}
+
+for (const [returnToA, rejected] of [
+  [false, false],
+  [true, false],
+  [true, true],
+]) {
+  test(`late Finish ${rejected ? "failure" : "acknowledgement"} after ${returnToA ? "A → B → A" : "A → B"} cannot publish`, async (t) => {
+    const value = session();
+    const client = new QueryClient();
+    t.after(() => client.clear());
+    const f = fixture(
+      workoutSource,
+      "BulkWorkoutSessionView",
+      { session: value, progression: {} },
+      {
+        storage: [[workoutDraftKey, "{}"]],
+        modules: { "@tanstack/react-query": { useQueryClient: () => client } },
+      },
+    );
+    const pending = deferred();
+    f.setBlocker(pending.promise);
+    finishAnyway(f)();
+    await new Promise(setImmediate);
+    assert.equal(finishCalls(f).length, 1);
+    browserData.clearAccountScopedBrowserData(null, null);
+    resetUserScopedQueries(client);
+    if (returnToA) {
+      browserData.clearAccountScopedBrowserData(null, null);
+      resetUserScopedQueries(client);
+    }
+    f.storage.set(workoutDraftKey, "replacement visit");
+    client.setQueryData(["bulk-training-session", "active", value.bulkProfileId], {
+      id: "replacement",
+    });
+    if (rejected) pending.reject(new Error("Network request failed"));
+    else pending.resolve();
+    await new Promise(setImmediate);
+    assert.equal(
+      f.calls.some(([name]) => name === "success" || name === "error"),
+      false,
+    );
+    assert.doesNotMatch(text(f.render()), /Couldn’t confirm|Workout saved/);
+    assert.equal(f.storage.get(workoutDraftKey), "replacement visit");
+    assert.equal(client.getQueryData(workoutCompletion.workoutCompletionKey(value.id)), undefined);
+    assert.equal(
+      client.getQueryData(["bulk-training-session", "active", value.bulkProfileId]).id,
+      "replacement",
+    );
+    assert.equal(f.destinations.length, 0);
+  });
+}
 
 test("Phase 5 failed saves preserve RPE draft and prevent finish; completing never fabricates missing values", async () => {
   const f = fixture(workoutSource, "BulkWorkoutSessionView", {

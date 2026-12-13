@@ -439,11 +439,11 @@ export async function removeBulkTrainingSet(sessionId: string, setId: string) {
 }
 
 export async function finishBulkTrainingSession(sessionId: string, confirmIncomplete: boolean) {
-  const { data, error } = await supabase.rpc("finish_bulk_training_session", {
+  const { data, error, status } = await supabase.rpc("finish_bulk_training_session", {
     _session: sessionId,
     _confirm_incomplete: confirmIncomplete,
   });
-  if (error) throw error;
+  if (error) throw Object.assign(error, { status });
   return data;
 }
 

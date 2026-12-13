@@ -1,15 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMemoryHistory } from "@tanstack/history";
+import { QueryClient } from "@tanstack/react-query";
 import { safeBack, trackInAppHistory } from "../src/lib/in-app-back.ts";
 import { accountUI } from "./account-ui-fixture.mjs";
+import * as workoutCompletion from "../src/lib/workout-completion-sync.ts";
 
 function fixture({
   history = createMemoryHistory({ initialEntries: ["/bulk/workout/session"] }),
   data = null,
+  acknowledged = false,
+  loading = false,
+  error = null,
 } = {}) {
   trackInAppHistory(history);
   const queries = [];
+  let refreshes = 0;
+  const client = new QueryClient();
+  if (acknowledged)
+    workoutCompletion.publishWorkoutCompletion(client, "session", {
+      phase: "saved",
+      refresh: "failed",
+    });
   const ui = accountUI("src/routes/_authenticated/bulk/workout.$sessionId.tsx", "Route", {
     "@tanstack/react-router": {
       useRouter: () => ({ history }),
@@ -23,14 +35,33 @@ function fixture({
     "@/lib/bulk-training-sessions": {
       useBulkTrainingSession(id) {
         queries.push(id);
-        return { data: id ? data : null, isLoading: false, error: null };
+        return {
+          data: id ? data : null,
+          isLoading: loading,
+          error,
+          refetch: () => {
+            refreshes++;
+          },
+        };
       },
     },
     "@/lib/store": { useBulkMeta: () => ({ bulkId: "profile" }) },
     "@/lib/bulk-progression-query": { useBulkProgressionTargets: () => ({}) },
     "@/lib/network-errors": {},
+    "@/lib/workout-completion-sync": workoutCompletion,
+    "@tanstack/react-query": {
+      useQueryClient: () => client,
+    },
   });
-  return { ui, queries, history };
+  return {
+    ui,
+    queries,
+    history,
+    client,
+    get refreshes() {
+      return refreshes;
+    },
+  };
 }
 
 test("a successful local discard renders a terminal state before the now-missing session can render unavailable", () => {
@@ -82,4 +113,43 @@ test("a genuinely missing or unauthorized deep-linked session still renders its 
     f.ui.dispose();
     f.history.destroy();
   }
+});
+
+test("acknowledged completion survives detail errors and can refresh a cold read without resubmitting", (t) => {
+  const stale = fixture({
+    acknowledged: true,
+    error: Error("read failed"),
+    data: { id: "session", exercises: [] },
+  });
+  const cold = fixture({ acknowledged: true, loading: true });
+  t.after(() => {
+    stale.ui.dispose();
+    stale.history.destroy();
+    cold.ui.dispose();
+    cold.history.destroy();
+  });
+  assert.equal(stale.ui.find("BulkWorkoutSessionView").length, 1);
+  assert.equal(stale.ui.find("DataError").length, 0);
+  assert.match(cold.ui.text(), /Workout saved/);
+  assert.equal(cold.ui.find("BulkWorkoutSessionView").length, 0);
+  cold.ui.button("Refresh workout information").props.onClick();
+  assert.equal(cold.refreshes, 1);
+});
+
+test("an open route with no detail observes both pending and saved completion", (t) => {
+  const f = fixture({ loading: true });
+  t.after(() => {
+    f.ui.dispose();
+    f.history.destroy();
+    f.client.clear();
+  });
+  assert.doesNotMatch(f.ui.text(), /Workout saved|Finishing workout/);
+  workoutCompletion.publishWorkoutCompletion(f.client, "session", { phase: "pending" });
+  assert.match(f.ui.text(), /Finishing workout/);
+  workoutCompletion.publishWorkoutCompletion(f.client, "session", {
+    phase: "saved",
+    refresh: "refreshing",
+  });
+  assert.match(f.ui.text(), /Workout saved/);
+  assert.equal(f.ui.find("BulkWorkoutSessionView").length, 0);
 });
