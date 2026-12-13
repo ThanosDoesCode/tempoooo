@@ -67,10 +67,13 @@ export const Route = createFileRoute("/_authenticated")({
         },
       ),
       withStartupDeadline(
-        context.queryClient.ensureQueryData(bulkOwnerQueryOptions()),
+        context.queryClient.ensureQueryData(bulkOwnerQueryOptions(user.id)),
         "memberships",
         () => {
-          void context.queryClient.cancelQueries({ queryKey: ["bulk-memberships"], exact: true });
+          void context.queryClient.cancelQueries({
+            queryKey: ["bulk-memberships", user.id],
+            exact: true,
+          });
         },
       ),
     ]);

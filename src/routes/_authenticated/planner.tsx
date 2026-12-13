@@ -64,7 +64,9 @@ export const Route = createFileRoute("/_authenticated/planner")({
   // Full-fitness only, through the existing fitness gate: core accounts get the opt-in access
   // screen (never auto-onboarding) and no Planner data is ever mounted for them.
   beforeLoad: async ({ context }) => {
-    const memberships = await context.queryClient.ensureQueryData(bulkOwnerQueryOptions());
+    const memberships = await context.queryClient.ensureQueryData(
+      bulkOwnerQueryOptions(context.user.id),
+    );
     const preferred = preferredBulkMembership(memberships);
     if (!preferred) throw redirect({ to: "/bulk-access-denied", replace: true });
     if (bulkPlanModeFor(memberships, preferred.bulk_profile_id) !== "public")

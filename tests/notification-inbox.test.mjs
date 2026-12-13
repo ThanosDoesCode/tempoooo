@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { queryOptions } from "@tanstack/react-query";
 import { accountUI, deferred } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -209,6 +209,7 @@ test("cached invitations expire independently without polling, read receipts or 
     "useChallengeInvitations",
     {
       "@tanstack/react-query": { queryOptions, useQuery: () => query },
+      "./auth": accountReadFixture(),
       "./privileged-rpcs.functions": { listMyChallengeInvitations: async () => [] },
       "./network-errors": {},
     },

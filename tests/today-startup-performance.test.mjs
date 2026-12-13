@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { QueryClient, queryOptions } from "@tanstack/react-query";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
-import { accountUI } from "./account-ui-fixture.mjs";
+import { QueryClient, queryOptions, isCancelledError } from "@tanstack/react-query";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountUI, deferred } from "./account-ui-fixture.mjs";
 import { DEFAULT_DATA } from "../src/lib/types.ts";
 import { collectCompletedWorkouts, mondayOf } from "../src/lib/goal-metrics.ts";
 import { createSaveQueue } from "../src/lib/workout-save.ts";
@@ -389,6 +389,7 @@ test("nested active queries return null when absent and propagate database failu
 
 function routeFixture() {
   const calls = [];
+  const auth = accountReadFixture("owner");
   let path = "/bulk",
     data = null,
     id = profile;
@@ -414,6 +415,7 @@ function routeFixture() {
       queryOptions({ queryKey: ["owner"], queryFn: async () => [owner] }),
   };
   const ui = accountUI("src/routes/_authenticated/bulk/route.tsx", "Route", {
+    "@/lib/auth": auth,
     "@/lib/store": store,
     "@/lib/bulk-access": access,
     "@tanstack/react-router": {
@@ -430,6 +432,7 @@ function routeFixture() {
   });
   const route = presentationComponent("src/routes/_authenticated/bulk/route.tsx", {
     react: {},
+    "@/lib/auth": auth,
     "@tanstack/react-router": { createFileRoute: () => (options) => options },
     "@/lib/store": store,
     "@/lib/bulk-access": access,
@@ -444,6 +447,7 @@ function routeFixture() {
   return {
     ui,
     route,
+    auth,
     calls,
     enter: (next) => {
       path = next;
@@ -456,9 +460,12 @@ test("Today route/layout never prefetch history or wait for it; deep historical 
   const f = routeFixture();
   const client = new QueryClient();
   try {
-    await f.route.beforeLoad({ context: { queryClient: client }, location: { pathname: "/bulk" } });
     await f.route.beforeLoad({
-      context: { queryClient: client },
+      context: { queryClient: client, user: { id: "owner" } },
+      location: { pathname: "/bulk" },
+    });
+    await f.route.beforeLoad({
+      context: { queryClient: client, user: { id: "owner" } },
       location: { pathname: "/bulk/" },
     });
     assert.equal(f.calls.length, 0);
@@ -477,7 +484,10 @@ test("Today route/layout never prefetch history or wait for it; deep historical 
       "/bulk/morning",
     ]) {
       f.enter(path);
-      await f.route.beforeLoad({ context: { queryClient: client }, location: { pathname: path } });
+      await f.route.beforeLoad({
+        context: { queryClient: client, user: { id: "owner" } },
+        location: { pathname: path },
+      });
       f.ui.render();
       assert.equal(f.ui.find("Outlet").length, 1, path);
       assert.ok(f.calls.some((r) => r[0] === "load"));
@@ -487,6 +497,23 @@ test("Today route/layout never prefetch history or wait for it; deep historical 
   } finally {
     client.clear();
   }
+});
+
+test("a superseded historical route cannot start a Legacy prefetch from an old membership result", async () => {
+  const f = routeFixture();
+  const membership = deferred();
+  const pending = f.route.beforeLoad({
+    context: {
+      user: { id: "owner" },
+      queryClient: { ensureQueryData: () => membership.promise },
+    },
+    location: { pathname: "/bulk/training/history" },
+    abortController: new AbortController(),
+  });
+  f.auth.observeAuthIdentity("replacement");
+  membership.resolve([{ bulk_profile_id: profile, role: "owner" }]);
+  await assert.rejects(pending, isCancelledError);
+  assert.deepEqual(f.calls, []);
 });
 
 function storeFixture(t) {
@@ -717,7 +744,10 @@ test("Achievements uses the bounded layout entry without photos/full snapshot; T
   try {
     for (const path of ["/bulk/progress/achievements", "/bulk"]) {
       f.enter(path);
-      await f.route.beforeLoad({ context: { queryClient: client }, location: { pathname: path } });
+      await f.route.beforeLoad({
+        context: { queryClient: client, user: { id: "owner" } },
+        location: { pathname: path },
+      });
       f.ui.render();
       assert.equal(f.ui.find("Outlet").length, 1);
     }

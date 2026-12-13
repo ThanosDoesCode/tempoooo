@@ -621,7 +621,7 @@ test("account reset clears navigation recovery; token never crosses to another a
   f.switchUser(B);
   const { resetUserScopedQueries } = await import("../src/lib/query-cancellation.ts");
   await resetUserScopedQueries(f.client);
-  assert.equal(f.client.getQueryData(key.queryKey), null);
+  assert.equal(f.client.getQueryData(key.queryKey), undefined);
   assert.throws(() =>
     f.api.saveRecognitionRecovery(f.client, A, B, "running.first-steps", {
       intent_id: C,

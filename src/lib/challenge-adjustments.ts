@@ -1,3 +1,4 @@
+import { accountAuthorization, accountQueryFn, useAuth } from "./auth";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -31,25 +32,29 @@ export type ReviewResult = {
 };
 
 // Scoped to one challenge (never a broad all-challenge read, even though RLS now protects it).
-export const challengeAdjustmentsQueryOptions = (challengeId: string) =>
+export const challengeAdjustmentsQueryOptions = (challengeId: string, userId?: string) =>
   queryOptions({
-    queryKey: ["challenge-adjustments", challengeId],
+    queryKey: ["challenge-adjustments", challengeId, userId],
     staleTime: 30_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const { data, error } = await supabase
         .from("challenge_week_adjustments")
         .select("*")
         .eq("challenge_id", challengeId)
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: false })
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!);
       if (error) throw error;
       return (data ?? []) as unknown as WeekAdjustment[];
-    },
+    }),
   });
 
 export function useChallengeAdjustments(challengeId: string | undefined) {
+  const { user } = useAuth();
   return useQuery({
-    ...challengeAdjustmentsQueryOptions(challengeId ?? ""),
-    enabled: !!challengeId,
+    ...challengeAdjustmentsQueryOptions(challengeId ?? "", user?.id),
+    enabled: !!challengeId && !!user,
   });
 }
 

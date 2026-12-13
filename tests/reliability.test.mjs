@@ -95,9 +95,12 @@ test("authenticated cold start retries transient identity/profile reads without 
   assert.match(route, /errorComponent: AuthenticatedRouteError/);
   assert.match(route, /load your account/);
   assert.match(route, /Promise\.all\(\[/);
-  assert.match(route, /bulkOwnerQueryOptions\(\)/);
+  assert.match(route, /bulkOwnerQueryOptions\(user\.id\)/);
   assert.match(route, /withStartupDeadline\(/);
-  assert.match(route, /cancelQueries\(\{ queryKey: \["bulk-memberships"\], exact: true \}\)/);
+  assert.match(
+    route,
+    /cancelQueries\(\{\s*queryKey: \["bulk-memberships", user\.id\],\s*exact: true,?\s*\}\)/,
+  );
   assert.match(route, /if \(!profile\)[\s\S]*syncProfile\(user\)/);
   assert.match(profile, /abortSignal\(signal\)/);
   assert.match(route, /startupDiagnostic\("profile_resolved"/);
@@ -139,7 +142,8 @@ test("account changes clear private query data without removing active queries",
 
   assert.equal(client.getQueryData(["authenticated-user"]), undefined);
   assert.equal(client.getQueryData(["account-profile", "owner-a"]), undefined);
-  assert.deepEqual(client.getQueryData(["bulk-memberships"]), [{ bulk_profile_id: "private-b" }]);
+  assert.equal(client.getQueryData(["bulk-memberships"]), undefined);
+  assert.equal(observer.getCurrentResult().data, undefined);
   assert.equal(client.getQueryData(["bulk-admin"]), undefined);
   assert.equal(client.getQueryData(["challenge-activities", "challenge-a"]), undefined);
   assert.equal(client.getQueryData(["public-unrelated"]), "keep");
@@ -246,7 +250,7 @@ test("admin diagnostics are server-authorized and return no private notification
   );
   assert.match(route, /Private operational status/);
   assert.match(route, /bulkAdminQueryOptions/);
-  assert.match(access, /supabase\.rpc\("is_bulk_admin"\)/);
+  assert.match(access, /supabase\s*\.rpc\("is_bulk_admin"\)/);
   assert.match(
     await read("src/routes/_authenticated/profile_.settings.tsx"),
     /\{isAdmin \? \([\s\S]*Production diagnostics/,

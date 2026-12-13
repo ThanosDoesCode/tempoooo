@@ -1,8 +1,9 @@
+import { resetUserScopedQueries } from "../src/lib/query-cancellation.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 import { accountUI, deferred } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 
 function fixture({
   preferencesError = false,
@@ -16,6 +17,7 @@ function fixture({
   const reads = [];
   let owner = "account-a";
   let waitForWrite;
+  const auth = accountReadFixture(owner);
   const api = presentationComponent("src/lib/notification-settings.ts", {
     "@tanstack/react-query": {
       queryOptions: (options) => options,
@@ -24,6 +26,7 @@ function fixture({
         isError: queryClient.getQueryState(options.queryKey)?.status === "error",
       }),
     },
+    "./auth": auth,
     "./network-errors": {},
     "@/integrations/supabase/client": {
       supabase: {
@@ -91,6 +94,7 @@ function fixture({
       "ChallengeNotifications",
       {
         "@tanstack/react-query": { useQueryClient: () => queryClient },
+        "@/lib/auth": auth,
         "@/components/ui/switch": { Switch: "Switch" },
         "@/lib/notification-settings": api,
         "@/lib/challenge-push": {
@@ -115,6 +119,8 @@ function fixture({
     queryClient,
     login: (user) => {
       owner = user;
+      auth.observeAuthIdentity(user);
+      resetUserScopedQueries(queryClient);
     },
     pauseWrites: (promise) => {
       waitForWrite = promise;
@@ -207,7 +213,6 @@ test("sign-out clears the cache, switching isolates writes, and sign-in reloads 
   f.pauseWrites(pending.promise);
   click(a, "week_penalties", false);
   a.dispose();
-  f.queryClient.clear();
   f.login("account-b");
   await f.load();
   const b = f.open();
@@ -216,7 +221,6 @@ test("sign-out clears the cache, switching isolates writes, and sign-in reloads 
   assert.deepEqual(state(b), defaults);
   assert.equal(f.stored.has("account-b"), false);
   b.dispose();
-  f.queryClient.clear();
   f.login("account-a");
   await f.load();
   const returned = f.open();
@@ -225,6 +229,33 @@ test("sign-out clears the cache, switching isolates writes, and sign-in reloads 
     ["payments", false],
   ]);
   returned.dispose();
+});
+
+test("a successful preference acknowledgement cannot patch a new visit after A/B/A", async () => {
+  const f = fixture();
+  await f.load();
+  const original = f.open();
+  const write = deferred();
+  f.pauseWrites(write.promise);
+  click(original, "payments", false);
+  f.login("account-b");
+  await f.load();
+  f.login("account-a");
+  await f.load();
+  const current = f.open();
+  assert.deepEqual(state(current), defaults);
+
+  write.resolve();
+  await original.flush();
+  assert.equal(f.stored.get("account-a").payments, false);
+  assert.deepEqual(state(current), defaults);
+  await f.loadPreferences();
+  assert.deepEqual(state(current), [
+    ["week_penalties", true],
+    ["payments", false],
+  ]);
+  original.dispose();
+  current.dispose();
 });
 
 test("core and fitness use the same settings route with an account-specific key and only supported switches", async () => {

@@ -27,6 +27,7 @@ import {
   recommendInitialNutritionTargets,
   validateBulkOnboarding,
 } from "@/lib/bulk-onboarding";
+import { useAuth } from "@/lib/auth";
 import { userFacingError } from "@/lib/network-errors";
 import { useAcknowledgeGoal } from "@/lib/goal-discovery";
 import { supabase } from "@/integrations/supabase/client";
@@ -34,7 +35,7 @@ import { supabase } from "@/integrations/supabase/client";
 export const Route = createFileRoute("/_authenticated/bulk-onboarding")({
   beforeLoad: async ({ context }) => {
     const plans = activeBulkMemberships(
-      await context.queryClient.ensureQueryData(bulkOwnerQueryOptions()),
+      await context.queryClient.ensureQueryData(bulkOwnerQueryOptions(context.user.id)),
     );
     if (plans.length) throw redirect({ to: "/bulk", replace: true });
   },
@@ -103,6 +104,7 @@ const stepFields: Record<Step, BulkOnboardingField[]> = {
 };
 
 function BulkOnboarding() {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const acknowledgeGoal = useAcknowledgeGoal();
@@ -237,7 +239,7 @@ function BulkOnboarding() {
       if (error || !planId) throw error ?? new Error("Goal onboarding failed");
       await queryClient.invalidateQueries({ queryKey: ["bulk-memberships"], refetchType: "none" });
       const plans = activeBulkMemberships(
-        await queryClient.fetchQuery({ ...bulkOwnerQueryOptions(), staleTime: 0 }),
+        await queryClient.fetchQuery({ ...bulkOwnerQueryOptions(user?.id), staleTime: 0 }),
       );
       if (!plans.some((plan) => plan.bulk_profile_id === planId))
         throw new Error("Your Goal plan is still being prepared. Please retry.");

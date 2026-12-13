@@ -6,25 +6,32 @@ import { AppShell, PageHeader } from "@/components/AppShell";
 import { Card, DataError, PendingLabel, SectionTitle, Stat } from "@/components/ui-kit";
 import { getAdminDiagnostics } from "@/lib/privileged-rpcs.functions";
 import { userFacingError } from "@/lib/network-errors";
+import { accountQueryFn, useAuth } from "@/lib/auth";
 import { bulkAdminQueryOptions } from "@/lib/bulk-access";
 
 export const Route = createFileRoute("/_authenticated/bulk/diagnostics")({
   beforeLoad: async ({ context }) => {
-    const isAdmin = await context.queryClient.ensureQueryData(bulkAdminQueryOptions());
+    const isAdmin = await context.queryClient.ensureQueryData(
+      bulkAdminQueryOptions(context.user.id),
+    );
     if (!isAdmin) throw redirect({ to: "/bulk", replace: true });
   },
   head: () => ({ meta: [{ title: "Tempo" }] }),
   component: DiagnosticsPage,
 });
 
-const diagnosticsQuery = () => ({
-  queryKey: ["admin-diagnostics"],
-  queryFn: () => getAdminDiagnostics(),
+const diagnosticsQuery = (userId?: string) => ({
+  queryKey: ["admin-diagnostics", userId],
+  enabled: !!userId,
+  queryFn: accountQueryFn(userId, async () =>
+    getAdminDiagnostics({ data: { expectedUserId: userId! } }),
+  ),
   staleTime: 15_000,
 });
 
 function DiagnosticsPage() {
-  const query = useQuery(diagnosticsQuery());
+  const { user } = useAuth();
+  const query = useQuery(diagnosticsQuery(user?.id));
   const data = query.data;
 
   return (

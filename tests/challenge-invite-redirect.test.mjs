@@ -64,7 +64,10 @@ test("username invitations let both creator and recipient open the Challenge", a
   assert.match(createRoute, /void safeBack\([\s\S]*?"\/challenge"/);
 
   // The recipient sees their pending invitation and accepts it through the authenticated boundary.
-  assert.match(invitationQuery, /listMyChallengeInvitations\(\)/);
+  assert.match(
+    invitationQuery,
+    /listMyChallengeInvitations\(\{ data: \{ expectedUserId: userId! \} \}\)/,
+  );
   assert.match(invitations, /invitations\.data\?\.map/);
   assert.match(
     invitations,

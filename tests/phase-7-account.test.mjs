@@ -3,7 +3,7 @@ import * as goalMetrics from "../src/lib/goal-metrics.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { accountUI, deferred, event, textOf } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 
 const username = presentationComponent("src/lib/account-profile.ts", {
   "@tanstack/react-query": {},
@@ -494,6 +494,7 @@ function notifications({
     "src/components/ChallengeNotifications.tsx",
     "ChallengeNotifications",
     {
+      "@/lib/auth": accountReadFixture("owner"),
       "@tanstack/react-query": { useQueryClient: () => queryClient },
       "@/components/ui/switch": { Switch: "Switch" },
       "@/lib/notification-settings": {
@@ -592,6 +593,7 @@ function goalSetup() {
   const calls = [],
     navigation = [];
   const ui = accountUI("src/routes/_authenticated/bulk-onboarding.tsx", "Route", {
+    "@/lib/auth": { useAuth: () => ({ user: { id: "owner" } }) },
     "@tanstack/react-router": router(async (value) => navigation.push(value)),
     "@tanstack/react-query": {
       useQueryClient: () => ({

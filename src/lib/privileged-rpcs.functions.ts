@@ -28,16 +28,31 @@ export const finalizeChallenge = createServerFn({ method: "POST" })
     return finalizeChallengeFor(context.userId, data.challenge);
   });
 
+// Older clients may omit the assertion. It never supplies the authorized caller.
+const expectedAccountInput = (data: unknown) =>
+  z.object({ expectedUserId: z.string().uuid().optional() }).optional().parse(data);
+
+function assertExpectedAccount(data: ReturnType<typeof expectedAccountInput>, userId: string) {
+  if (data?.expectedUserId && data.expectedUserId !== userId)
+    throw new Error(
+      "The notification or account request was cancelled because your account changed.",
+    );
+}
+
 export const getRelatedProfiles = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator(expectedAccountInput)
+  .handler(async ({ context, data }) => {
+    assertExpectedAccount(data, context.userId);
     const { relatedProfilesFor } = await import("./privileged-rpcs.server");
     return relatedProfilesFor(context.userId);
   });
 
 export const getAdminDiagnostics = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator(expectedAccountInput)
+  .handler(async ({ context, data }) => {
+    assertExpectedAccount(data, context.userId);
     const { adminDiagnosticsFor } = await import("./privileged-rpcs.server");
     return adminDiagnosticsFor(context.userId);
   });
@@ -106,7 +121,9 @@ export const sendChallengeUsernameInvitation = createServerFn({ method: "POST" }
 
 export const listMyChallengeInvitations = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator(expectedAccountInput)
+  .handler(async ({ context, data }) => {
+    assertExpectedAccount(data, context.userId);
     const { listMyChallengeInvitationsFor } = await import("./privileged-rpcs.server");
     return listMyChallengeInvitationsFor(context.userId);
   });
@@ -200,7 +217,9 @@ export const setChallengeWeekTarget = createServerFn({ method: "POST" })
 
 export const listAccountNotifications = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .inputValidator(expectedAccountInput)
+  .handler(async ({ context, data }) => {
+    assertExpectedAccount(data, context.userId);
     const { listAccountNotificationsFor } = await import("./privileged-rpcs.server");
     return listAccountNotificationsFor(context.userId);
   });

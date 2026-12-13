@@ -14,7 +14,9 @@ import { useLocalDay } from "@/lib/use-local-day";
 
 export const Route = createFileRoute("/_authenticated/planner_/$plannedId/edit")({
   beforeLoad: async ({ context }) => {
-    const memberships = await context.queryClient.ensureQueryData(bulkOwnerQueryOptions());
+    const memberships = await context.queryClient.ensureQueryData(
+      bulkOwnerQueryOptions(context.user.id),
+    );
     const preferred = preferredBulkMembership(memberships);
     if (!preferred) throw redirect({ to: "/bulk-access-denied", replace: true });
     if (bulkPlanModeFor(memberships, preferred.bulk_profile_id) !== "public")

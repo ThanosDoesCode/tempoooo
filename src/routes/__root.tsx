@@ -222,19 +222,14 @@ function RootShell({ children }: { children: ReactNode }) {
       authEventRevision.current += 1;
       const nextUserId = session?.user.id ?? null;
       observeAuthIdentity(nextUserId);
-      startup.session(startup.getSnapshot().attempt, nextUserId);
-      if (!authenticatedUserChanged(previousUserId.current, nextUserId)) {
-        previousUserId.current = nextUserId;
-        return;
-      }
+      const changed = authenticatedUserChanged(previousUserId.current, nextUserId);
       previousUserId.current = nextUserId;
-      clearAccountScopedBrowserData();
-      clearBulk();
-      const eventRevision = authEventRevision.current;
-      const eventAttempt = startup.getSnapshot().attempt;
-      void resetUserScopedQueries(queryClient).catch(() => {
-        if (eventRevision === authEventRevision.current) startup.fail(eventAttempt);
-      });
+      if (changed) {
+        clearAccountScopedBrowserData();
+        clearBulk();
+        resetUserScopedQueries(queryClient);
+      }
+      startup.session(startup.getSnapshot().attempt, nextUserId);
     });
     restoreSession(attempt);
     // WebKit may suspend timers in the background. Check the absolute deadline on return.

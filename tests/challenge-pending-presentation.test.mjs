@@ -128,6 +128,8 @@ function load(source, modules = {}, globals = {}) {
   };
 }
 const lib = {
+  weeksQueryOptions: () => ({}),
+  paymentsQueryOptions: () => ({}),
   useMyChallenge: () => q(challenge),
   useChallengeMembers: () => members,
   useOutgoingInvitation: () => outgoing,

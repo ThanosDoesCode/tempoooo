@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { PendingLabel } from "@/components/ui-kit";
+import { assertCurrentAuthIdentity, captureAuthIdentity } from "@/lib/auth";
 import {
   connectChallengePushDevice,
   pushAvailability,
@@ -106,8 +107,14 @@ export function ChallengeNotifications({ userId }: { userId: string }) {
     };
   }, [userId, hasChallenge, retryKey]);
 
-  const patchSettings = async <T extends object>(key: readonly string[], patch: Partial<T>) => {
+  const patchSettings = async <T extends object>(
+    key: readonly string[],
+    patch: Partial<T>,
+    identity: number,
+  ) => {
+    assertCurrentAuthIdentity(identity, undefined, userId);
     await queryClient.cancelQueries({ queryKey: key, exact: true });
+    assertCurrentAuthIdentity(identity, undefined, userId);
     queryClient.setQueryData<T>(key, (old) => (old ? { ...old, ...patch } : old));
   };
 
@@ -143,13 +150,16 @@ export function ChallengeNotifications({ userId }: { userId: string }) {
     if (pushBusy.current) return;
     pushBusy.current = true;
     const operation = ++version.current;
+    const identity = captureAuthIdentity();
     setPushPending("account");
     setAccountError(null);
     try {
       const generation = await setChallengePushAccountEnabled(userId, enabled, device?.sdk ?? null);
-      await patchSettings<ChallengePushAccount>(notificationAccountKey(userId), {
-        accountEnabled: enabled,
-      });
+      await patchSettings<ChallengePushAccount>(
+        notificationAccountKey(userId),
+        { accountEnabled: enabled },
+        identity,
+      );
       if (operation !== version.current) return;
       if (!device) return;
       if (!enabled) setDevice({ ...device, permission: permission(), registered: false });
@@ -197,13 +207,16 @@ export function ChallengeNotifications({ userId }: { userId: string }) {
   const setPreference = async (category: NotificationCategory, enabled: boolean) => {
     if (preferenceBusy.current) return;
     preferenceBusy.current = true;
+    const identity = captureAuthIdentity();
     setPreferencePending(category);
     setPreferenceError(null);
     try {
       await saveNotificationPreference(userId, category, enabled);
-      await patchSettings<NotificationPreferences>(notificationPreferencesKey(userId), {
-        [category]: enabled,
-      });
+      await patchSettings<NotificationPreferences>(
+        notificationPreferencesKey(userId),
+        { [category]: enabled },
+        identity,
+      );
     } catch {
       setPreferenceError("Could not save this preference. Please try again.");
     } finally {

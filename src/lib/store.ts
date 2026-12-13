@@ -21,13 +21,32 @@ let bulkId: string | null = null;
 let role: BulkRole = "viewer";
 let state: AppData | null = null;
 const listeners = new Set<() => void>();
-const queueWorkoutSave = createSaveQueue();
-const pendingDays = new Set<string>();
-const daySaveQueues = new Map<string, ReturnType<typeof createSaveQueue>>();
-const dayRevisions = new Map<string, number>();
-const pendingWeekNotes = new Set<string>();
-let targetsPending = false;
-type BulkPreload = { promise: Promise<AppData>; data?: AppData };
+
+function createBulkScope() {
+  return {
+    queueWorkoutSave: createSaveQueue(),
+    pendingDays: new Set<string>(),
+    daySaveQueues: new Map<string, ReturnType<typeof createSaveQueue>>(),
+    dayRevisions: new Map<string, number>(),
+    pendingWeekNotes: new Set<string>(),
+    targetsPending: false,
+  };
+}
+
+let snapshotScope = createBulkScope();
+
+function assertCurrentBulkScope(scope: typeof snapshotScope) {
+  if (scope !== snapshotScope) throw new Error("Account or plan changed.");
+}
+
+function daySaveQueue(scope: typeof snapshotScope, date: string) {
+  const queue = scope.daySaveQueues.get(date) ?? createSaveQueue();
+  scope.daySaveQueues.set(date, queue);
+  return queue;
+}
+
+type BulkSnapshot = { data: AppData; photoPaths: Map<string, string[]> };
+type BulkPreload = { promise: Promise<BulkSnapshot>; snapshot?: BulkSnapshot };
 const bulkPreloads = new Map<string, BulkPreload>();
 
 function emit() {
@@ -81,6 +100,7 @@ export const isOwner = () => role === "owner";
 export function selectBulk(id: string, r: BulkRole) {
   if (bulkId === id && role === r) return;
   if (bulkId !== id) {
+    snapshotScope = createBulkScope();
     state = null;
     photoPaths.clear();
   }
@@ -105,12 +125,6 @@ async function signPhotos(rows: PhotoRow[]): Promise<PhotoSet[]> {
       if (s.path && s.signedUrl) map.set(s.path, s.signedUrl);
     });
   }
-  rows.forEach((r) =>
-    photoPaths.set(
-      r.id,
-      [r.front_path, r.side_path, r.back_path].filter((p): p is string => !!p),
-    ),
-  );
   return rows.map((r) => ({
     id: r.id,
     date: r.taken_on,
@@ -130,7 +144,7 @@ type PhotoRow = {
   back_path: string | null;
 };
 
-async function fetchBulkSnapshot(id: string): Promise<AppData> {
+async function fetchBulkSnapshot(id: string): Promise<BulkSnapshot> {
   const [targets, days, workouts, notes, photos] = await Promise.all([
     supabase.from("bulk_targets").select("payload").eq("bulk_profile_id", id).maybeSingle(),
     readAllByKey(
@@ -208,7 +222,21 @@ async function fetchBulkSnapshot(id: string): Promise<AppData> {
     next.weekNotes[row.week_start] = row.note;
   });
 
-  return next;
+  return {
+    data: next,
+    photoPaths: new Map(
+      photos.map((row) => [
+        row.id,
+        [row.front_path, row.side_path, row.back_path].filter((path): path is string => !!path),
+      ]),
+    ),
+  };
+}
+
+function publishBulkSnapshot(snapshot: BulkSnapshot) {
+  photoPaths.clear();
+  for (const [id, paths] of snapshot.photoPaths) photoPaths.set(id, paths);
+  state = snapshot.data;
 }
 
 /** Starts the owner-only Bulk snapshot reads before the route commits. */
@@ -218,9 +246,9 @@ export function prefetchBulk(id: string) {
   if (existing) return existing.promise.then(() => undefined);
   const preload = {} as BulkPreload;
   preload.promise = fetchBulkSnapshot(id)
-    .then((data) => {
-      preload.data = data;
-      return data;
+    .then((snapshot) => {
+      if (bulkPreloads.get(id) === preload) preload.snapshot = snapshot;
+      return snapshot;
     })
     .catch((error) => {
       if (bulkPreloads.get(id) === preload) bulkPreloads.delete(id);
@@ -242,29 +270,27 @@ export async function loadBulk(id: string, r: BulkRole) {
     return;
   }
   const preload = bulkPreloads.get(id);
-  bulkId = id;
-  role = r;
-  if (preload?.data) {
-    state = preload.data;
+  selectBulk(id, r);
+  const scope = snapshotScope;
+  if (preload?.snapshot) {
+    publishBulkSnapshot(preload.snapshot);
     bulkPreloads.delete(id);
     emit();
     return;
   }
-  state = null;
-  emit();
   try {
     const next = preload ? await preload.promise : await fetchBulkSnapshot(id);
-    if (bulkId !== id) return;
-    state = next;
-    bulkPreloads.delete(id);
-  } catch (error) {
-    if (bulkId === id) {
-      bulkId = null;
-      state = null;
-    }
-    throw error;
-  } finally {
+    if (snapshotScope !== scope || bulkId !== id) return;
+    publishBulkSnapshot(next);
+    if (bulkPreloads.get(id) === preload) bulkPreloads.delete(id);
     emit();
+  } catch (error) {
+    if (snapshotScope !== scope || bulkId !== id) return;
+    snapshotScope = createBulkScope();
+    bulkId = null;
+    state = null;
+    emit();
+    throw error;
   }
 }
 
@@ -273,16 +299,18 @@ export async function refreshBulk() {
   if (!bulkId || !state) return;
   const id = bulkId;
   const local = state;
-  const next = await fetchBulkSnapshot(id);
-  if (bulkId !== id || !state) return;
-  pendingDays.forEach((day) => {
+  const scope = snapshotScope;
+  const snapshot = await fetchBulkSnapshot(id);
+  if (snapshotScope !== scope || bulkId !== id || !state) return;
+  const next = snapshot.data;
+  scope.pendingDays.forEach((day) => {
     if (local.days[day]) next.days[day] = local.days[day];
   });
-  pendingWeekNotes.forEach((week) => {
+  scope.pendingWeekNotes.forEach((week) => {
     if (local.weekNotes[week] != null) next.weekNotes[week] = local.weekNotes[week];
   });
-  if (targetsPending) next.targets = local.targets;
-  state = next;
+  if (scope.targetsPending) next.targets = local.targets;
+  publishBulkSnapshot(snapshot);
   emit();
 }
 
@@ -294,11 +322,14 @@ export async function resetBulkData(
   id: string,
   opts: { photos: boolean; targets: boolean } = { photos: true, targets: false },
 ) {
+  const scope = snapshotScope;
   for (const table of ["bulk_days", "bulk_workouts", "bulk_week_notes"] as const) {
+    assertCurrentBulkScope(scope);
     const { error } = await supabase.from(table).delete().eq("bulk_profile_id", id);
     if (error) throw new Error(error.message);
   }
   if (opts.photos) {
+    assertCurrentBulkScope(scope);
     const { data: rows } = await supabase
       .from("bulk_photos")
       .select("front_path,side_path,back_path")
@@ -306,12 +337,15 @@ export async function resetBulkData(
     const all = (rows ?? []).flatMap((r) =>
       [r.front_path, r.side_path, r.back_path].filter((p): p is string => !!p),
     );
+    assertCurrentBulkScope(scope);
     if (all.length) await supabase.storage.from("bulk-progress-photos").remove(all);
+    assertCurrentBulkScope(scope);
     const { error } = await supabase.from("bulk_photos").delete().eq("bulk_profile_id", id);
     if (error) throw new Error(error.message);
-    photoPaths.clear();
+    if (scope === snapshotScope && bulkId === id) photoPaths.clear();
   }
   if (opts.targets) {
+    assertCurrentBulkScope(scope);
     const { error } = await supabase
       .from("bulk_targets")
       .upsert(
@@ -320,10 +354,12 @@ export async function resetBulkData(
       );
     if (error) throw new Error(error.message);
   }
-  if (bulkId === id) await loadBulk(id, role);
+  if (scope === snapshotScope && bulkId === id) await loadBulk(id, role);
 }
 
 export function clearBulk() {
+  snapshotScope = createBulkScope();
+  photoPaths.clear();
   bulkId = null;
   state = null;
   bulkPreloads.clear();
@@ -331,16 +367,24 @@ export function clearBulk() {
 }
 
 export function useActions() {
+  // A handler may resume after a file read, upload preparation, or queued save.
+  const scope = useSyncExternalStore(
+    subscribe,
+    () => snapshotScope,
+    () => null,
+  );
   const saveDay = useCallback(
     async (date: string, patch: Partial<DailyLog>, readCurrent = false) => {
+      if (!scope) return;
+      assertCurrentBulkScope(scope);
       if (readCurrent) {
         if (!bulkId || !canWrite()) throw new Error("This day cannot be edited.");
         // Today does not hydrate history. Merge the complete current-day payload inside the same
         // save queue so rest-day changes preserve sleep, nutrition, notes and concurrent local saves.
         const id = bulkId;
-        const queue = daySaveQueues.get(date) ?? createSaveQueue();
-        daySaveQueues.set(date, queue);
+        const queue = daySaveQueue(scope, date);
         await queue(async () => {
+          assertCurrentBulkScope(scope);
           if (bulkId !== id || !canWrite()) throw new Error("Account or plan changed.");
           const { data, error } = await supabase
             .from("bulk_days")
@@ -349,6 +393,7 @@ export function useActions() {
             .eq("day", date)
             .maybeSingle();
           if (error) throw error;
+          assertCurrentBulkScope(scope);
           if (bulkId !== id || !canWrite()) throw new Error("Account or plan changed.");
           const merged = { ...(data?.payload as DailyLog | undefined), ...patch, date };
           const result = await supabase
@@ -358,7 +403,7 @@ export function useActions() {
               { onConflict: "bulk_profile_id,day" },
             );
           if (result.error) throw result.error;
-          if (state && bulkId === id) {
+          if (scope === snapshotScope && state && bulkId === id) {
             state.days[date] = merged;
             emit();
           }
@@ -369,15 +414,15 @@ export function useActions() {
       const previous = state.days[date];
       const merged: DailyLog = { ...state.days[date], ...patch, date };
       const id = bulkId;
-      const version = (dayRevisions.get(date) ?? 0) + 1;
-      dayRevisions.set(date, version);
+      const version = (scope.dayRevisions.get(date) ?? 0) + 1;
+      scope.dayRevisions.set(date, version);
       state.days[date] = merged;
-      pendingDays.add(date);
+      scope.pendingDays.add(date);
       emit();
-      const queue = daySaveQueues.get(date) ?? createSaveQueue();
-      daySaveQueues.set(date, queue);
+      const queue = daySaveQueue(scope, date);
       try {
         await queue(async () => {
+          assertCurrentBulkScope(scope);
           if (bulkId !== id || !canWrite()) throw new Error("Account or plan changed.");
           const { error } = await supabase
             .from("bulk_days")
@@ -388,129 +433,164 @@ export function useActions() {
           if (error) throw new Error(error.message);
         });
       } catch (error) {
-        if (state && dayRevisions.get(date) === version) {
+        if (scope === snapshotScope && state && scope.dayRevisions.get(date) === version) {
           if (previous) state.days[date] = previous;
           else delete state.days[date];
           emit();
         }
         throw error;
       } finally {
-        if (dayRevisions.get(date) === version) pendingDays.delete(date);
+        if (scope.dayRevisions.get(date) === version) scope.pendingDays.delete(date);
       }
     },
-    [],
+    [scope],
   );
 
-  const saveWorkout = useCallback(async (workout: Workout, expectedUserId?: string) => {
-    if (!state || !bulkId || !canWrite()) throw new Error("This workout cannot be edited.");
-    if (!expectedUserId) throw new Error("Reopen Training before saving this workout.");
-    const id = bulkId;
-    return queueWorkoutSave(async () => {
-      const current = await supabase.auth.getSession();
-      if (bulkId !== id || !canWrite() || current.data.session?.user.id !== expectedUserId)
-        throw new Error("Account or plan changed. Reopen Training before saving.");
-      const { error } = await supabase
-        .from("bulk_workouts")
-        .upsert(
-          { bulk_profile_id: id, day: workout.date, payload: json(workout) },
-          { onConflict: "bulk_profile_id,day" },
-        );
-      if (error) throw new Error(error.message);
-      // Completed totals use server-confirmed saves only.
-      const after = await supabase.auth.getSession();
-      if (state && bulkId === id && after.data.session?.user.id === expectedUserId) {
-        state.workouts = { ...state.workouts, [workout.date]: workout };
-        emit();
-      }
-    });
-  }, []);
+  const saveWorkout = useCallback(
+    async (workout: Workout, expectedUserId?: string) => {
+      if (!scope || !state || !bulkId || !canWrite())
+        throw new Error("This workout cannot be edited.");
+      assertCurrentBulkScope(scope);
+      if (!expectedUserId) throw new Error("Reopen Training before saving this workout.");
+      const id = bulkId;
+      return scope.queueWorkoutSave(async () => {
+        assertCurrentBulkScope(scope);
+        const current = await supabase.auth.getSession();
+        assertCurrentBulkScope(scope);
+        if (bulkId !== id || !canWrite() || current.data.session?.user.id !== expectedUserId)
+          throw new Error("Account or plan changed. Reopen Training before saving.");
+        const { error } = await supabase
+          .from("bulk_workouts")
+          .upsert(
+            { bulk_profile_id: id, day: workout.date, payload: json(workout) },
+            { onConflict: "bulk_profile_id,day" },
+          );
+        if (error) throw new Error(error.message);
+        // Completed totals use server-confirmed saves only.
+        if (scope !== snapshotScope) return;
+        const after = await supabase.auth.getSession();
+        if (
+          scope === snapshotScope &&
+          state &&
+          bulkId === id &&
+          after.data.session?.user.id === expectedUserId
+        ) {
+          state.workouts = { ...state.workouts, [workout.date]: workout };
+          emit();
+        }
+      });
+    },
+    [scope],
+  );
 
-  const setWeekNote = useCallback(async (weekStart: string, note: string) => {
-    if (!state || !bulkId || !canWrite()) return;
-    const previous = state.weekNotes[weekStart];
-    state.weekNotes[weekStart] = note;
-    pendingWeekNotes.add(weekStart);
-    emit();
-    const { error } = await supabase
-      .from("bulk_week_notes")
-      .upsert(
-        { bulk_profile_id: bulkId, week_start: weekStart, note },
-        { onConflict: "bulk_profile_id,week_start" },
-      );
-    pendingWeekNotes.delete(weekStart);
-    if (error) {
-      if (state) {
-        if (previous == null) delete state.weekNotes[weekStart];
-        else state.weekNotes[weekStart] = previous;
-        emit();
+  const setWeekNote = useCallback(
+    async (weekStart: string, note: string) => {
+      if (!scope || scope !== snapshotScope || !state || !bulkId || !canWrite()) return;
+      const id = bulkId;
+      const previous = state.weekNotes[weekStart];
+      state.weekNotes[weekStart] = note;
+      scope.pendingWeekNotes.add(weekStart);
+      emit();
+      try {
+        assertCurrentBulkScope(scope);
+        const { error } = await supabase
+          .from("bulk_week_notes")
+          .upsert(
+            { bulk_profile_id: id, week_start: weekStart, note },
+            { onConflict: "bulk_profile_id,week_start" },
+          );
+        if (error) throw new Error(error.message);
+      } catch (error) {
+        if (scope === snapshotScope && state) {
+          if (previous == null) delete state.weekNotes[weekStart];
+          else state.weekNotes[weekStart] = previous;
+          emit();
+        }
+        throw error;
+      } finally {
+        scope.pendingWeekNotes.delete(weekStart);
       }
-      throw new Error(error.message);
-    }
-  }, []);
+    },
+    [scope],
+  );
 
   const saveTargets = useCallback(
     async (targets: Pick<Targets, "calories" | "protein" | "carbs" | "fat"> & Partial<Targets>) => {
-      if (!state || !bulkId || !canWrite()) return;
+      if (!scope || scope !== snapshotScope || !state || !bulkId || !canWrite()) return;
       const id = bulkId;
       const previous = state.targets;
       // Keep compatibility defaults in memory only; raw saves must preserve absent legacy fields.
       state.targets = { ...DEFAULT_DATA.targets, ...targets };
-      targetsPending = true;
+      scope.targetsPending = true;
       emit();
-      // Snapshot today's targets in the same transaction as the current settings.
-      // Older nutrition days keep their original targets.
-      const { data, error } = await supabase.rpc("save_bulk_targets_for_local_day", {
-        _profile: id,
-        _targets: json(targets),
-        _timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      });
-      targetsPending = false;
-      if (error) {
-        if (state && bulkId === id) {
+      try {
+        assertCurrentBulkScope(scope);
+        // Current settings and today's snapshot are saved together. Older days are untouched.
+        const { data, error } = await supabase.rpc("save_bulk_targets_for_local_day", {
+          _profile: id,
+          _targets: json(targets),
+          _timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
+        if (error) throw new Error(error.message);
+        return data;
+      } catch (error) {
+        if (scope === snapshotScope && state) {
           state.targets = previous;
           emit();
         }
-        throw new Error(error.message);
+        throw error;
+      } finally {
+        scope.targetsPending = false;
       }
-      return data;
     },
-    [],
+    [scope],
   );
 
-  const addPhotoSet = useCallback(async (date: string, weight?: number) => {
-    if (!state || !bulkId || !canWrite()) return;
-    const { data } = await supabase
-      .from("bulk_photos")
-      .insert({ bulk_profile_id: bulkId, taken_on: date, weight: weight ?? null })
-      .select("id")
-      .single();
-    if (!data) return;
-    state.photos = [...state.photos, { id: data.id, date, ...(weight ? { weight } : {}) }].sort(
-      (a, b) => a.date.localeCompare(b.date),
-    );
-    emit();
-  }, []);
+  const addPhotoSet = useCallback(
+    async (date: string, weight?: number) => {
+      if (!scope || scope !== snapshotScope || !state || !bulkId || !canWrite()) return;
+      const { data } = await supabase
+        .from("bulk_photos")
+        .insert({ bulk_profile_id: bulkId, taken_on: date, weight: weight ?? null })
+        .select("id")
+        .single();
+      if (!data || !state || scope !== snapshotScope) return;
+      state.photos = [...state.photos, { id: data.id, date, ...(weight ? { weight } : {}) }].sort(
+        (a, b) => a.date.localeCompare(b.date),
+      );
+      emit();
+    },
+    [scope],
+  );
 
   const setPhotoImage = useCallback(
     async (photoId: string, slot: "front" | "side" | "back", file: File) => {
-      if (!state || !bulkId || !canWrite()) throw new Error("Bulk photo access denied");
+      if (!scope || !state || !bulkId || !canWrite()) throw new Error("Bulk photo access denied");
+      assertCurrentBulkScope(scope);
+      const id = bulkId;
       const imageType = await inspectPrivateImage(file);
+      assertCurrentBulkScope(scope);
+      if (!canWrite()) throw new Error("Bulk photo access denied");
       const extension = imageType.extension;
-      const path = `${bulkId}/${photoId}/${slot}-${Date.now()}.${extension}`;
+      const path = `${id}/${photoId}/${slot}-${Date.now()}.${extension}`;
       const bucket = supabase.storage.from("bulk-progress-photos");
       const up = await bucket.upload(path, file, {
         contentType: imageType.mimeType,
       });
       if (up.error) throw up.error;
+      assertCurrentBulkScope(scope);
       const updated = await supabase
         .from("bulk_photos")
         .update(json({ [`${slot}_path`]: path }))
-        .eq("id", photoId);
+        .eq("id", photoId)
+        .eq("bulk_profile_id", id);
       if (updated.error) {
-        await bucket.remove([path]);
+        if (scope === snapshotScope) await bucket.remove([path]);
         throw updated.error;
       }
+      if (scope !== snapshotScope) return;
       const { data, error } = await bucket.createSignedUrl(path, 60 * 60);
+      if (scope !== snapshotScope || !state) return;
       if (error || !data?.signedUrl) throw error ?? new Error("Could not load uploaded photo");
       state.photos = state.photos.map((p) =>
         p.id === photoId ? { ...p, [slot]: data.signedUrl } : p,
@@ -523,87 +603,116 @@ export function useActions() {
       ]);
       emit();
     },
-    [],
+    [scope],
   );
 
-  const importBackup = useCallback(async (parsed: AppData) => {
-    if (!bulkId || !canWrite()) return;
-    const id = bulkId;
-    const days = Object.values(parsed.days ?? {}).map((d) => ({
-      bulk_profile_id: id,
-      day: d.date,
-      payload: json(d),
-    }));
-    const workouts = Object.values(parsed.workouts ?? {}).map((w) => ({
-      bulk_profile_id: id,
-      day: w.date,
-      payload: json(w),
-    }));
-    const notes = Object.entries(parsed.weekNotes ?? {}).map(([week_start, note]) => ({
-      bulk_profile_id: id,
-      week_start,
-      note,
-    }));
-    if (days.length)
-      await supabase.from("bulk_days").upsert(days, { onConflict: "bulk_profile_id,day" });
-    if (workouts.length)
-      await supabase.from("bulk_workouts").upsert(workouts, { onConflict: "bulk_profile_id,day" });
-    if (notes.length)
-      await supabase
-        .from("bulk_week_notes")
-        .upsert(notes, { onConflict: "bulk_profile_id,week_start" });
-    if (parsed.targets)
-      await supabase
-        .from("bulk_targets")
-        .upsert(
-          { bulk_profile_id: id, payload: json({ ...DEFAULT_DATA.targets, ...parsed.targets }) },
-          { onConflict: "bulk_profile_id" },
-        );
-    await loadBulk(id, role);
-  }, []);
+  const importBackup = useCallback(
+    async (parsed: AppData) => {
+      if (!scope || scope !== snapshotScope || !bulkId || !canWrite()) return;
+      const id = bulkId;
+      const days = Object.values(parsed.days ?? {}).map((d) => ({
+        bulk_profile_id: id,
+        day: d.date,
+        payload: json(d),
+      }));
+      const workouts = Object.values(parsed.workouts ?? {}).map((w) => ({
+        bulk_profile_id: id,
+        day: w.date,
+        payload: json(w),
+      }));
+      const notes = Object.entries(parsed.weekNotes ?? {}).map(([week_start, note]) => ({
+        bulk_profile_id: id,
+        week_start,
+        note,
+      }));
+      if (days.length)
+        await supabase.from("bulk_days").upsert(days, { onConflict: "bulk_profile_id,day" });
+      if (workouts.length) {
+        assertCurrentBulkScope(scope);
+        await supabase
+          .from("bulk_workouts")
+          .upsert(workouts, { onConflict: "bulk_profile_id,day" });
+      }
+      if (notes.length) {
+        assertCurrentBulkScope(scope);
+        await supabase
+          .from("bulk_week_notes")
+          .upsert(notes, { onConflict: "bulk_profile_id,week_start" });
+      }
+      if (parsed.targets) {
+        assertCurrentBulkScope(scope);
+        await supabase
+          .from("bulk_targets")
+          .upsert(
+            { bulk_profile_id: id, payload: json({ ...DEFAULT_DATA.targets, ...parsed.targets }) },
+            { onConflict: "bulk_profile_id" },
+          );
+      }
+      if (scope === snapshotScope) await loadBulk(id, role);
+    },
+    [scope],
+  );
 
-  const deletePhotoSet = useCallback(async (photoId: string) => {
-    if (!state || !bulkId || !isOwner()) return;
-    const paths = photoPaths.get(photoId) ?? [];
-    if (paths.length) await supabase.storage.from("bulk-progress-photos").remove(paths);
-    const { error } = await supabase.from("bulk_photos").delete().eq("id", photoId);
-    if (error) throw new Error(error.message);
-    photoPaths.delete(photoId);
-    state.photos = state.photos.filter((p) => p.id !== photoId);
-    emit();
-  }, []);
+  const deletePhotoSet = useCallback(
+    async (photoId: string) => {
+      if (!scope || scope !== snapshotScope || !state || !bulkId || !isOwner()) return;
+      const id = bulkId;
+      const paths = photoPaths.get(photoId) ?? [];
+      if (paths.length) await supabase.storage.from("bulk-progress-photos").remove(paths);
+      assertCurrentBulkScope(scope);
+      const { error } = await supabase
+        .from("bulk_photos")
+        .delete()
+        .eq("id", photoId)
+        .eq("bulk_profile_id", id);
+      if (error) throw new Error(error.message);
+      if (scope !== snapshotScope || !state) return;
+      photoPaths.delete(photoId);
+      state.photos = state.photos.filter((p) => p.id !== photoId);
+      emit();
+    },
+    [scope],
+  );
 
-  const deleteDay = useCallback(async (date: string) => {
-    if (!state || !bulkId || !isOwner()) return;
-    const { error } = await supabase
-      .from("bulk_days")
-      .delete()
-      .eq("bulk_profile_id", bulkId)
-      .eq("day", date);
-    if (error) throw new Error(error.message);
-    delete state.days[date];
-    emit();
-  }, []);
+  const deleteDay = useCallback(
+    async (date: string) => {
+      if (!scope || scope !== snapshotScope || !state || !bulkId || !isOwner()) return;
+      const { error } = await supabase
+        .from("bulk_days")
+        .delete()
+        .eq("bulk_profile_id", bulkId)
+        .eq("day", date);
+      if (error) throw new Error(error.message);
+      if (scope !== snapshotScope || !state) return;
+      delete state.days[date];
+      emit();
+    },
+    [scope],
+  );
 
-  const deleteWorkout = useCallback(async (date: string) => {
-    if (!state || !bulkId || !isOwner()) return;
-    const { error } = await supabase
-      .from("bulk_workouts")
-      .delete()
-      .eq("bulk_profile_id", bulkId)
-      .eq("day", date);
-    if (error) throw new Error(error.message);
-    delete state.workouts[date];
-    emit();
-  }, []);
+  const deleteWorkout = useCallback(
+    async (date: string) => {
+      if (!scope || scope !== snapshotScope || !state || !bulkId || !isOwner()) return;
+      const { error } = await supabase
+        .from("bulk_workouts")
+        .delete()
+        .eq("bulk_profile_id", bulkId)
+        .eq("day", date);
+      if (error) throw new Error(error.message);
+      if (scope !== snapshotScope || !state) return;
+      delete state.workouts[date];
+      emit();
+    },
+    [scope],
+  );
 
   /** Owner-only wipe. Keeps the plan and its people, removes the logged data. */
   const resetBulkPlan = useCallback(
     async (opts: { photos: boolean; targets: boolean } = { photos: true, targets: false }) => {
-      if (!bulkId || !isOwner()) return;
+      if (!scope || scope !== snapshotScope || !bulkId || !isOwner()) return;
       await resetBulkData(bulkId, opts);
     },
-    [],
+    [scope],
   );
 
   return {

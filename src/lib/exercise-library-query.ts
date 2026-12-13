@@ -1,3 +1,4 @@
+import { accountAuthorization, accountQueryFn, useAuth } from "./auth";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -24,14 +25,21 @@ function allowedExperience(level: ExerciseExperienceLevel) {
   return ["beginner", "intermediate", "advanced"];
 }
 
-export const exerciseLibraryQueryOptions = (filters: ExerciseLibraryFilters = {}, page = 0) =>
+export const exerciseLibraryQueryOptions = (
+  filters: ExerciseLibraryFilters = {},
+  page = 0,
+  userId?: string,
+) =>
   queryOptions({
-    queryKey: ["bulk-exercise-library", filters, page],
-    queryFn: async () => {
+    queryKey: ["bulk-exercise-library", filters, page, userId],
+    enabled: !!userId,
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const from = Math.max(0, page) * EXERCISE_LIBRARY_PAGE_SIZE;
       let query = supabase
         .from("bulk_exercises")
         .select(selectExercise)
+        .setHeader("Authorization", authorization)
         .eq("active", true)
         .order("name")
         .range(from, from + EXERCISE_LIBRARY_PAGE_SIZE);
@@ -45,14 +53,14 @@ export const exerciseLibraryQueryOptions = (filters: ExerciseLibraryFilters = {}
       if (filters.origin === "custom") query = query.eq("is_system", false);
       if (filters.experienceLevel)
         query = query.in("min_experience", allowedExperience(filters.experienceLevel));
-      const { data, error } = await query;
+      const { data, error } = await (signal ? query.abortSignal(signal) : query);
       if (error) throw error;
       const rows = (data ?? []) as LibraryExercise[];
       return {
         exercises: rows.slice(0, EXERCISE_LIBRARY_PAGE_SIZE),
         hasMore: rows.length > EXERCISE_LIBRARY_PAGE_SIZE,
       };
-    },
+    }),
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     retry: shouldRetryRead,
@@ -60,18 +68,21 @@ export const exerciseLibraryQueryOptions = (filters: ExerciseLibraryFilters = {}
   });
 
 export function useExerciseLibrary(filters: ExerciseLibraryFilters = {}, page = 0) {
-  return useQuery(exerciseLibraryQueryOptions(filters, page));
+  const { user } = useAuth();
+  return useQuery(exerciseLibraryQueryOptions(filters, page, user?.id));
 }
 
 export const systemExerciseQueryOptions = (
   filters: Omit<ExerciseLibraryFilters, "origin"> = {},
   page = 0,
-) => exerciseLibraryQueryOptions({ ...filters, origin: "system" }, page);
+  userId?: string,
+) => exerciseLibraryQueryOptions({ ...filters, origin: "system" }, page, userId);
 
 export const customExerciseQueryOptions = (
   filters: Omit<ExerciseLibraryFilters, "origin"> = {},
   page = 0,
-) => exerciseLibraryQueryOptions({ ...filters, origin: "custom" }, page);
+  userId?: string,
+) => exerciseLibraryQueryOptions({ ...filters, origin: "custom" }, page, userId);
 
 export async function fetchLibraryExercise(id: string): Promise<LibraryExercise | null> {
   const { data, error } = await supabase

@@ -707,6 +707,8 @@ async function notificationCard(fixture, interactive = false) {
         };
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name === "@/lib/challenge-push") return fixture.api;
+      if (name === "@/lib/auth")
+        return { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} };
       if (name === "@tanstack/react-query")
         return {
           useQueryClient: () => ({

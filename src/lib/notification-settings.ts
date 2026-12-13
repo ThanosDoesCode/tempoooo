@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
+import { accountQueryFn } from "./auth";
 
 export type NotificationCategory = "week_penalties" | "payments";
 export type NotificationPreferences = Record<NotificationCategory, boolean>;
@@ -42,7 +43,9 @@ async function readChallengePushAccount(
 export const notificationAccountOptions = (userId: string) =>
   queryOptions({
     queryKey: notificationAccountKey(userId),
-    queryFn: ({ signal }) => readChallengePushAccount(userId, signal),
+    queryFn: accountQueryFn(userId, ({ signal }: { signal: AbortSignal }) =>
+      readChallengePushAccount(userId, signal),
+    ),
     retry: shouldRetryRead,
     retryDelay: readRetryDelay,
   });
@@ -50,16 +53,19 @@ export const notificationAccountOptions = (userId: string) =>
 export const notificationPreferencesOptions = (userId: string) =>
   queryOptions({
     queryKey: notificationPreferencesKey(userId),
-    queryFn: async ({ signal }): Promise<NotificationPreferences> => {
-      const { data, error } = await supabase
-        .from("account_notification_preferences")
-        .select("week_penalties,payments")
-        .eq("user_id", userId)
-        .abortSignal(signal)
-        .maybeSingle();
-      if (error) throw error;
-      return data ?? { week_penalties: true, payments: true };
-    },
+    queryFn: accountQueryFn(
+      userId,
+      async ({ signal }: { signal: AbortSignal }): Promise<NotificationPreferences> => {
+        const { data, error } = await supabase
+          .from("account_notification_preferences")
+          .select("week_penalties,payments")
+          .eq("user_id", userId)
+          .abortSignal(signal)
+          .maybeSingle();
+        if (error) throw error;
+        return data ?? { week_penalties: true, payments: true };
+      },
+    ),
     retry: shouldRetryRead,
     retryDelay: readRetryDelay,
   });

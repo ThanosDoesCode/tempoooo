@@ -1,8 +1,9 @@
+import { isCancelledError } from "@tanstack/react-query";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { accountUI, event, textOf } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 import * as training from "../src/lib/training-plans.ts";
 import { mainTabForPath } from "../src/lib/main-navigation.ts";
 import { inAppBackLabel } from "../src/lib/in-app-back.ts";
@@ -128,12 +129,14 @@ function apiFixture({ count = 1, cap = 200, fail = null } = {}) {
       };
     },
   };
+  const auth = accountReadFixture("user-a");
   const api = presentationComponent("src/lib/workout-templates-query.ts", {
+    "./auth": auth,
     "@tanstack/react-query": queryMocks,
     "@/integrations/supabase/client": { supabase },
     "@/lib/network-errors": errors,
   });
-  return { api, calls, tables };
+  return { api, calls, tables, auth };
 }
 const alertModules = Object.fromEntries(
   [
@@ -151,7 +154,12 @@ function uiFixture(
   exportName,
   props = {},
   overrides = {},
-  { mode = "public", state = {}, file = "src/components/MyWorkouts.tsx" } = {},
+  {
+    mode = "public",
+    state = {},
+    file = "src/components/MyWorkouts.tsx",
+    auth = accountReadFixture(props.userId ?? "user-a"),
+  } = {},
 ) {
   const calls = [];
   const api = {
@@ -210,7 +218,7 @@ function uiFixture(
       "@/lib/workout-templates-query": api,
       "@/lib/training-plans": training,
       "@/lib/network-errors": errors,
-      "@/lib/auth": { useAuth: () => ({ user: { id: "user-a" } }) },
+      "@/lib/auth": auth,
       "@/lib/store": { useBulkMeta: () => ({ bulkId: "profile-a" }) },
       "@/lib/bulk-access": { bulkPlanModeFor: () => mode, useMemberships: () => ({ data: [] }) },
       "@/components/WorkoutTemplateEditor": { WorkoutTemplateEditor: "WorkoutTemplateEditor" },
@@ -257,14 +265,14 @@ test("private workout reads are RLS SELECTs with owner filters, isolated keys an
     clean(api.myWorkoutsQueryOptions("user-b", "profile-a").queryKey),
   );
   assert.equal(api.myWorkoutsQueryOptions(null, "profile-a").enabled, false);
-  assert.equal((await api.myWorkoutsQueryOptions(null, "profile-a").queryFn()).length, 0);
+  await assert.rejects(api.myWorkoutsQueryOptions(null, "profile-a").queryFn(), isCancelledError);
   assert.equal(
     calls.some(([kind]) => kind === "rpc"),
     false,
   );
 });
 test("load one workout maps real system/custom snapshots and uses the explicit canonical exercise FK", async () => {
-  const { api, calls } = apiFixture();
+  const { api, calls, auth } = apiFixture();
   const loaded = await api.workoutByIdQueryOptions("user-a", "profile-a", "workout-0000").queryFn();
   assert.equal(loaded.updatedAt, workout.updatedAt);
   assert.equal(loaded.exercises[0].sourceSystemExerciseId, "system:press");
@@ -277,14 +285,16 @@ test("load one workout maps real system/custom snapshots and uses the explicit c
         call[0] === "select" && call[2].includes("!workout_template_exercises_exercise_id_fkey"),
     ),
   );
+  auth.observeAuthIdentity("user-b");
   assert.equal(
     await api.workoutByIdQueryOptions("user-b", "profile-b", "workout-0000").queryFn(),
     null,
   );
-  assert.equal(
-    await api.workoutByIdQueryOptions(null, "profile-a", "workout-0000").queryFn(),
-    null,
-  );
+  const anonymous = api.workoutByIdQueryOptions(null, "profile-a", "workout-0000");
+  assert.equal(anonymous.enabled, false);
+  const readCount = calls.length;
+  await assert.rejects(anonymous.queryFn(), isCancelledError);
+  assert.equal(calls.length, readCount);
 });
 test("create/save/duplicate/delete use only the existing RPCs and exact concurrency token", async () => {
   const { api, calls } = apiFixture();
@@ -314,8 +324,8 @@ test("query/mutation errors propagate without optimistic success", async () => {
   const error = new Error("Database unavailable");
   const { api } = apiFixture({ fail: error });
   for (const action of [
-    () => api.myWorkoutsQueryOptions("u", "profile-a").queryFn(),
-    () => api.workoutByIdQueryOptions("u", "profile-a", "workout-0000").queryFn(),
+    () => api.myWorkoutsQueryOptions("user-a", "profile-a").queryFn(),
+    () => api.workoutByIdQueryOptions("user-a", "profile-a", "workout-0000").queryFn(),
     () => api.createWorkout("Upper", "id"),
     () => api.saveWorkout(workout),
     () => api.duplicateWorkout("w", "id"),
@@ -515,6 +525,24 @@ test("delete requires confirmation, preserves failure state and navigates safely
     ),
   );
 });
+test("an editor acknowledgement from an earlier account visit cannot republish the workout detail", async () => {
+  const auth = accountReadFixture("user-a");
+  const { ui, calls } = uiFixture(
+    "WorkoutDetail",
+    { userId: "user-a", profileId: "profile-a", workoutId: "w", edit: true },
+    {},
+    { auth },
+  );
+  const editor = ui.find("WorkoutTemplateEditor")[0];
+  auth.observeAuthIdentity("user-b");
+  auth.observeAuthIdentity("user-a");
+  await editor.props.onSaved({ ...workout, title: "private stale edit" });
+  assert.equal(
+    calls.some(([kind]) => ["cache", "invalidate", "navigate"].includes(kind)),
+    false,
+  );
+});
+
 test("editor saves supported prescriptions and retains the authoritative returned timestamp for subsequent saves", async () => {
   const received = [];
   const { ui, calls } = uiFixture(

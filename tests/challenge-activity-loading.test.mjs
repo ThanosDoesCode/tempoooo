@@ -1,3 +1,4 @@
+import { accountReadFixture } from "./presentation-component-fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -5,6 +6,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as paging from "../src/lib/challenge-activity-data.ts";
 
+const auth = accountReadFixture("owner");
 const source = await readFile(new URL("../src/lib/challenge.ts", import.meta.url), "utf8");
 function fixture(rows) {
   const calls = [];
@@ -42,6 +44,11 @@ function fixture(rows) {
           call.cursor = filter;
           return query;
         },
+        setHeader(key, value) {
+          assert.equal(key, "Authorization");
+          assert.equal(value, "Bearer fixture-owner");
+          return query;
+        },
         then(resolve) {
           let result = rows.filter(
             (row) =>
@@ -76,6 +83,7 @@ function fixture(rows) {
   const context = {
     exports: {},
     require(name) {
+      if (name === "./auth") return auth;
       if (name.includes("challenge-activity-data")) return paging;
       if (name.includes("supabase/client")) return { supabase };
       if (name === "@tanstack/react-query")

@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as dateFns from "date-fns";
 import { accountUI, textOf } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 import { evidenceWeekFinalized } from "../src/lib/challenge-evidence.ts";
 
 const C = presentationComponent("src/lib/challenge.ts", {
-  "./auth": { captureAuthIdentity: () => 0, assertCurrentAuthIdentity() {} },
+  "./auth": accountReadFixture("me"),
   "date-fns": dateFns,
   "@tanstack/react-query": { queryOptions: (options) => options },
   "@/integrations/supabase/client": {},
@@ -245,17 +245,8 @@ test("opponent detail reuses the authorized evidence flow and never offers edit/
 
 test("Endurance lifetime-in-Challenge reads are account scoped and fence a late ignored-abort response", async (t) => {
   const query = await import("@tanstack/react-query");
-  const network = await import("../src/lib/network-errors.ts");
   const pages = await import("../src/lib/challenge-activity-data.ts");
-  const auth = presentationComponent("src/lib/auth.ts", {
-    react: {},
-    "@tanstack/react-query": query,
-    "@/integrations/supabase/client": { supabase: {} },
-    "@/lib/browser-data": {},
-    "@/lib/network-errors": network,
-    "./in-app-back": { observeNavigationIdentity() {} },
-  });
-  auth.observeAuthIdentity("a");
+  const auth = accountReadFixture("a");
   let release,
     started = false;
   const held = new Promise((resolve) => (release = resolve));
@@ -276,6 +267,11 @@ test("Endurance lifetime-in-Challenge reads are account scoped and fence a late 
       return this;
     },
     lte() {
+      return this;
+    },
+    setHeader(key, value) {
+      assert.equal(key, "Authorization");
+      assert.equal(value, "Bearer fixture-a");
       return this;
     },
     abortSignal() {
@@ -301,7 +297,9 @@ test("Endurance lifetime-in-Challenge reads are account scoped and fence a late 
   const range = { start: "2026-10-12", end: "2026-12-10" };
   const options = api.enduranceActivitiesQueryOptions("challenge", range, "a");
   const settled = client.fetchQuery(options).catch((e) => e);
-  while (!started) await new Promise((r) => setImmediate(r));
+  for (let attempt = 0; attempt < 50 && !started; attempt++)
+    await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(started, "the request must reach the held transport");
   auth.observeAuthIdentity("b");
   release();
   assert.ok(query.isCancelledError(await settled));

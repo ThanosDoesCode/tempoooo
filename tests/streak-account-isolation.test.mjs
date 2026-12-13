@@ -147,7 +147,7 @@ test("streak hooks wait for session restoration and use distinct account keys fo
 });
 
 for (const root of roots) {
-  test(`${root}: B never sees A's cached data, including before asynchronous cleanup finishes`, async (t) => {
+  test(`${root}: B never sees A's cached data, before and after synchronous cleanup`, async (t) => {
     const f = fixture(t);
     f.observe("owner-a");
     const old = f.options(root);
@@ -160,8 +160,10 @@ for (const root of roots) {
     const unsubscribe = observer.subscribe((result) => seen.push(result.data));
     t.after(unsubscribe);
 
-    await resetUserScopedQueries(f.client);
-    await until(() => observer.getCurrentResult().isSuccess);
+    resetUserScopedQueries(f.client);
+    assert.equal(observer.getCurrentResult().data, undefined);
+    await observer.refetch();
+    assert.equal(observer.getCurrentResult().isSuccess, true);
 
     assert.equal(f.client.getQueryData(old.queryKey), undefined);
     const newData = observer.getCurrentResult().data;

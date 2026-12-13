@@ -1,3 +1,4 @@
+import * as query from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -64,6 +65,7 @@ export function presentationComponent(file, modules = {}, globals = {}) {
           },
           globals,
         );
+      if (name === "@/lib/browser-data") return require("../src/lib/browser-data.ts");
       if (name === "@/lib/startup") return require("../src/lib/startup.ts");
       if (name === "@/lib/query-cancellation") return require("../src/lib/query-cancellation.ts");
       if (name === "./query-pagination")
@@ -101,4 +103,27 @@ export function presentationComponent(file, modules = {}, globals = {}) {
     context,
   );
   return context.exports;
+}
+
+// Use the authored account-read boundary while letting presentation fixtures supply a local user.
+export function accountReadFixture(userId = "fixture-account") {
+  const auth = presentationComponent("src/lib/auth.ts", {
+    react: {},
+    "@tanstack/react-query": query,
+    "@/integrations/supabase/client": {
+      supabase: {
+        auth: {
+          getSession: async () => ({
+            data: { session: { user: { id: userId }, access_token: `fixture-${userId}` } },
+            error: null,
+          }),
+        },
+      },
+    },
+    "@/lib/browser-data": {},
+    "@/lib/network-errors": {},
+    "./in-app-back": { observeNavigationIdentity() {} },
+  });
+  auth.observeAuthIdentity(userId);
+  return { ...auth, useAuth: () => ({ user: { id: userId }, ready: true }) };
 }

@@ -34,7 +34,9 @@ function fixture({ cap = 200, fail = false, hold = null } = {}) {
   const supabase = {
     auth: {
       getSession: async () => ({
-        data: { session: userId ? { user: { id: userId } } : null },
+        data: {
+          session: userId ? { user: { id: userId }, access_token: `fixture-${userId}` } : null,
+        },
         error: null,
       }),
     },
@@ -61,6 +63,11 @@ function fixture({ cap = 200, fail = false, hold = null } = {}) {
           return q;
         },
         maybeSingle() {
+          return q;
+        },
+        setHeader(key, value) {
+          assert.equal(key, "Authorization");
+          assert.equal(value, `Bearer fixture-${userId}`);
           return q;
         },
         abortSignal(signal) {

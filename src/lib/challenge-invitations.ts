@@ -2,11 +2,15 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { listMyChallengeInvitations } from "./privileged-rpcs.functions";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
+import { accountQueryFn, useAuth } from "./auth";
 
-export const challengeInvitationsQueryOptions = () =>
+export const challengeInvitationsQueryOptions = (userId?: string) =>
   queryOptions({
-    queryKey: ["challenge-invitations", "mine"],
-    queryFn: () => listMyChallengeInvitations(),
+    queryKey: ["challenge-invitations", "mine", userId],
+    enabled: !!userId,
+    queryFn: accountQueryFn(userId, async () =>
+      listMyChallengeInvitations({ data: { expectedUserId: userId! } }),
+    ),
     staleTime: 30_000,
     gcTime: 10 * 60_000,
     retry: shouldRetryRead,
@@ -14,7 +18,8 @@ export const challengeInvitationsQueryOptions = () =>
   });
 
 export function useChallengeInvitations() {
-  const invitations = useQuery(challengeInvitationsQueryOptions());
+  const { user } = useAuth();
+  const invitations = useQuery(challengeInvitationsQueryOptions(user?.id));
   const [now, setNow] = useState(Date.now);
   // The server lists outstanding invitations only. Also expire cached cards/badges on time,
   // without introducing read receipts or changing server-side acceptance rules.

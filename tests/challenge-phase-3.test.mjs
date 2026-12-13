@@ -270,7 +270,10 @@ test("a loaded pending challenge resolves to Waiting and never the empty Create 
   const waitingAt = index.indexOf('participation !== "accepted"');
   assert.ok(waitingAt > emptyAt, "Waiting branch is evaluated on a loaded challenge");
   // Receiver incoming-invite behaviour is unchanged (still the list RPC).
-  assert.match(await read("src/lib/challenge-invitations.ts"), /listMyChallengeInvitations\(\)/);
+  assert.match(
+    await read("src/lib/challenge-invitations.ts"),
+    /listMyChallengeInvitations\(\{ data: \{ expectedUserId: userId! \} \}\)/,
+  );
 });
 
 // --- Invite (receiver) + Accept/Decline ----------------------------------------------------------

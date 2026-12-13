@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { accountUI, event, textOf, deferred } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 import * as training from "../src/lib/training-plans.ts";
 import * as copy from "../src/lib/workout-plan-copy.ts";
 
@@ -48,6 +48,7 @@ function bridge({
   props = {},
   mode = "public",
   root = false,
+  auth = accountReadFixture("owner"),
 } = {}) {
   const calls = [],
     replaced = [];
@@ -96,7 +97,7 @@ function bridge({
       "@/lib/workout-plan-copy": copy,
       "@/lib/workout-templates-query": library,
       "@/lib/network-errors": errors,
-      "@/lib/auth": { useAuth: () => ({ user: { id: "owner" } }) },
+      "@/lib/auth": auth,
       "@/lib/store": { useBulkMeta: () => ({ bulkId: "profile" }) },
       "@/lib/bulk-access": { useMemberships: () => ({ data: [] }), bulkPlanModeFor: () => mode },
       "@tanstack/react-query": {
@@ -215,7 +216,9 @@ function apiFixture({ failure = null } = {}) {
       return { data: row.updatedAt, error: null };
     },
   };
+  const auth = accountReadFixture("user-a");
   const api = presentationComponent("src/lib/workout-templates-query.ts", {
+    "./auth": auth,
     "@tanstack/react-query": { queryOptions: (v) => v, useQuery: () => ({}) },
     "@/integrations/supabase/client": { supabase },
     "@/lib/network-errors": errors,
@@ -365,6 +368,36 @@ test("create from setup reuses WorkoutTemplateEditor and offers an optional snap
   assert.equal(replaced[0].exercises.length, 3);
   assert.ok(calls.some((c) => c[0] === "cache" && c[2].updatedAt === "server-token"));
 });
+test("late plan copy and embedded editor acknowledgements cannot republish private workout details", async () => {
+  const auth = accountReadFixture("owner");
+  const pending = deferred();
+  const started = deferred();
+  const { ui, calls } = bridge({
+    auth,
+    api: {
+      copyPlanDayToWorkout: async () => {
+        started.resolve();
+        return pending.promise;
+      },
+    },
+  });
+  button(ui, "Save to My workouts").props.onClick();
+  button(ui, "Save workout").props.onClick();
+  await started.promise;
+  auth.observeAuthIdentity("replacement");
+  auth.observeAuthIdentity("owner");
+  pending.resolve({ ...workout, id: "copy", title: "private day copy" });
+  await ui.flush();
+  await ui.find("CreateWorkoutDialog")[0].props.onCreated("new");
+  const editor = ui.find("WorkoutTemplateEditor")[0];
+  auth.observeAuthIdentity(null);
+  await editor.props.onSaved({ ...workout, id: "new", title: "private stale edit" });
+  assert.equal(
+    calls.some(([kind]) => kind === "cache"),
+    false,
+  );
+});
+
 test("Not now leaves newly created private workout outside the plan; read retry never creates another", async () => {
   const { ui, replaced } = bridge();
   await ui.find("CreateWorkoutDialog")[0].props.onCreated("new");

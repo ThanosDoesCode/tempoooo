@@ -1,5 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { useAuth } from "./auth";
+import { accountQueryFn, useAuth } from "./auth";
 import { useChallengeInvitations } from "./challenge-invitations";
 import { listAccountNotifications } from "./privileged-rpcs.functions";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
@@ -9,7 +9,9 @@ export const accountNotificationsQueryOptions = (userId: string | undefined) =>
   queryOptions({
     queryKey: ["account-notifications", userId],
     enabled: !!userId,
-    queryFn: () => listAccountNotifications(),
+    queryFn: accountQueryFn(userId, async () =>
+      listAccountNotifications({ data: { expectedUserId: userId! } }),
+    ),
     staleTime: 30_000,
     gcTime: 10 * 60_000,
     retry: shouldRetryRead,

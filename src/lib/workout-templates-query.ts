@@ -1,3 +1,4 @@
+import { accountQueryFn } from "./auth";
 import { matchesWorkoutCopy } from "./workout-plan-copy";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -30,10 +31,11 @@ export const myWorkoutsQueryOptions = (userId: string | null, profileId: string 
   queryOptions({
     queryKey: workoutListKey(userId, profileId),
     enabled: !!userId && !!profileId,
-    queryFn: async (): Promise<WorkoutSummary[]> => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check): Promise<WorkoutSummary[]> => {
       if (!userId || !profileId) return [];
       const rows = await readAllByKey(
         (cursor) => {
+          check();
           let query = supabase
             .from("workout_templates")
             .select("id,title,created_at,workout_template_exercises(count)")
@@ -43,7 +45,7 @@ export const myWorkoutsQueryOptions = (userId: string | null, profileId: string 
             .order("id")
             .limit(QUERY_PAGE_SIZE);
           if (cursor) query = query.gt("id", cursor);
-          return query;
+          return signal ? query.abortSignal(signal) : query;
         },
         (row) => row.id,
       );
@@ -55,7 +57,7 @@ export const myWorkoutsQueryOptions = (userId: string | null, profileId: string 
           exerciseCount: row.workout_template_exercises[0]?.count ?? 0,
         }))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    },
+    }),
     staleTime: 30_000,
     retry: shouldRetryRead,
     retryDelay: readRetryDelay,
@@ -69,7 +71,9 @@ export const workoutByIdQueryOptions = (
   queryOptions({
     queryKey: workoutDetailKey(userId, profileId, id),
     enabled: !!userId && !!profileId && !!id,
-    queryFn: () => fetchPrivateWorkout(userId, profileId, id),
+    queryFn: accountQueryFn(userId, ({ signal }, check) =>
+      fetchPrivateWorkout(userId, profileId, id, signal, check),
+    ),
     staleTime: 0,
     retry: shouldRetryRead,
     retryDelay: readRetryDelay,
@@ -80,25 +84,33 @@ export async function fetchPrivateWorkout(
   userId: string | null,
   profileId: string | null,
   id: string | null,
+  signal?: AbortSignal,
+  check = () => {},
 ): Promise<PrivateWorkout | null> {
   if (!userId || !profileId || !id) return null;
-  const { data: workout, error } = await supabase
+  const header = supabase
     .from("workout_templates")
     .select("id,title,updated_at")
     .eq("id", id)
     .eq("bulk_profile_id", profileId)
     .eq("is_system", false)
-    .eq("visibility", "private")
-    .maybeSingle();
+    .eq("visibility", "private");
+  const { data: workout, error } = await (
+    signal ? header.abortSignal(signal) : header
+  ).maybeSingle();
+  check();
   if (error) throw error;
   if (!workout) return null;
-  const { data, error: exercisesError } = await supabase
+  const exercises = supabase
     .from("workout_template_exercises")
     .select(
       "id,exercise_id,source_system_exercise_id,exercise_name,exercise_order,sets,rep_min,rep_max,intended_unilateral_mode,notes,bulk_exercises!workout_template_exercises_exercise_id_fkey(supports_unilateral,is_bodyweight)",
     )
     .eq("workout_template_id", id)
     .order("exercise_order");
+  const { data, error: exercisesError } = await (signal
+    ? exercises.abortSignal(signal)
+    : exercises);
   if (exercisesError) throw exercisesError;
   return {
     id: workout.id,

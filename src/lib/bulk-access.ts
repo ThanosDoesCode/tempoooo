@@ -1,5 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { accountAuthorization, accountQueryFn, useAuth } from "./auth";
 import type { BulkRole } from "./store";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
 export {
@@ -35,47 +36,57 @@ export const bulkPlanModeFor = (
   return membership.is_public ? "public" : "legacy";
 };
 
-export const bulkOwnerQueryOptions = () =>
+export const bulkOwnerQueryOptions = (userId?: string) =>
   queryOptions({
-    queryKey: ["bulk-memberships"],
-    queryFn: async ({ signal }): Promise<Membership[]> => {
-      const { data, error } = await supabase
-        .from("bulk_members")
-        .select("bulk_profile_id, role, bulk_profiles(owner_id, allow_editor, goal_status)")
-        .abortSignal(signal);
-      if (error) throw error;
-      return (data ?? [])
-        .filter((r) => r.role === "owner")
-        .map((r) => {
-          const profile = r.bulk_profiles as unknown as {
-            owner_id: string;
-            allow_editor: boolean;
-            goal_status: "active" | "inactive" | null;
-          } | null;
-          return {
-            bulk_profile_id: r.bulk_profile_id,
-            role: r.role as BulkRole,
-            owner_id: profile?.owner_id ?? "",
-            allow_editor: profile?.allow_editor ?? false,
-            is_public: profile?.goal_status != null,
-            is_active: profile?.goal_status !== "inactive",
-          };
-        });
-    },
+    queryKey: ["bulk-memberships", userId],
+    enabled: !!userId,
+    queryFn: accountQueryFn(
+      userId,
+      async ({ signal }: { signal: AbortSignal }): Promise<Membership[]> => {
+        const { data, error } = await supabase
+          .from("bulk_members")
+          .select("bulk_profile_id, role, bulk_profiles(owner_id, allow_editor, goal_status)")
+          .eq("user_id", userId!)
+          .abortSignal(signal);
+        if (error) throw error;
+        return (data ?? [])
+          .filter((r) => r.role === "owner")
+          .map((r) => {
+            const profile = r.bulk_profiles as unknown as {
+              owner_id: string;
+              allow_editor: boolean;
+              goal_status: "active" | "inactive" | null;
+            } | null;
+            return {
+              bulk_profile_id: r.bulk_profile_id,
+              role: r.role as BulkRole,
+              owner_id: profile?.owner_id ?? "",
+              allow_editor: profile?.allow_editor ?? false,
+              is_public: profile?.goal_status != null,
+              is_active: profile?.goal_status !== "inactive",
+            };
+          });
+      },
+    ),
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     retry: shouldRetryRead,
     retryDelay: readRetryDelay,
   });
 
-export const bulkAdminQueryOptions = () =>
+export const bulkAdminQueryOptions = (userId?: string) =>
   queryOptions({
-    queryKey: ["bulk-admin"],
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc("is_bulk_admin");
+    queryKey: ["bulk-admin", userId],
+    enabled: !!userId,
+    queryFn: accountQueryFn(userId, async ({ signal }: { signal: AbortSignal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
+      const { data, error } = await supabase
+        .rpc("is_bulk_admin")
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal);
       if (error) throw error;
       return data === true;
-    },
+    }),
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     retry: shouldRetryRead,
@@ -83,11 +94,14 @@ export const bulkAdminQueryOptions = () =>
   });
 
 export function useMemberships() {
-  return useQuery(bulkOwnerQueryOptions());
+  const { user, ready } = useAuth();
+  const query = useQuery(bulkOwnerQueryOptions(user?.id));
+  return { ...query, isLoading: !ready || query.isLoading };
 }
 
 export function useBulkAdmin() {
-  return useQuery(bulkAdminQueryOptions());
+  const { user } = useAuth();
+  return useQuery(bulkAdminQueryOptions(user?.id));
 }
 
 export async function deactivatePublicGoal(): Promise<string> {

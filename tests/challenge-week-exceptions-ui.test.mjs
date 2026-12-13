@@ -2,13 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { accountUI } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
 // ---------------------------------------------------------------- lib: query/rpc wiring
 const lib = (rpc) =>
   presentationComponent("src/lib/challenge-adjustments.ts", {
+    "./auth": accountReadFixture(),
     "@tanstack/react-query": { queryOptions: (x) => x, useQuery: () => ({}) },
     "@/integrations/supabase/client": { supabase: { rpc } },
   });

@@ -445,7 +445,9 @@ test("authenticated routes keep the document title fixed to Tempo", async () => 
 test("navigation prefetch removes avoidable sequential reads", async () => {
   const challenge = await read("src/lib/challenge.ts");
   assert.match(challenge, /challenges!inner/);
-  assert.match(challenge, /auth\.getSession\(\)/);
+  assert.match(challenge, /accountAuthorization\(userId, check\)/);
+  const auth = await read("src/lib/auth.ts");
+  assert.match(auth, /function accountAuthorization[\s\S]*?auth\.getSession\(\)/);
   assert.doesNotMatch(
     challenge,
     /auth\.getUser\(\)[\s\S]*challenge_members[\s\S]*\.from\("challenges"\)/,

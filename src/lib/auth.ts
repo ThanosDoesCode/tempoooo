@@ -18,6 +18,15 @@ export function observeAuthIdentity(userId: string | null) {
   observedUserId = userId;
 }
 export const captureAuthIdentity = () => authIdentityRevision;
+
+/** Snapshot the account that owns a callback which may finish after a switch or logout. */
+export function captureAccountGuard(userId: string) {
+  const revision = captureAuthIdentity();
+  return () =>
+    revision === authIdentityRevision &&
+    (observedUserId === undefined || observedUserId === userId);
+}
+
 export function assertCurrentAuthIdentity(
   revision: number,
   signal?: AbortSignal,
@@ -29,6 +38,39 @@ export function assertCurrentAuthIdentity(
     (userId !== undefined && observedUserId !== undefined && userId !== observedUserId)
   )
     throw new CancelledError();
+}
+
+/** Bind a query option to the account and generation that created it, even across a later refetch. */
+export function accountQueryFn<T, Context extends { signal?: AbortSignal }>(
+  userId: string | null | undefined,
+  read: (context: Context, check: () => void) => Promise<T>,
+): (context: Context) => Promise<T> {
+  const revision = captureAuthIdentity();
+  return async (context = {} as Context) => {
+    const check = () => {
+      if (!userId) throw new CancelledError();
+      assertCurrentAuthIdentity(revision, context?.signal, userId);
+    };
+    check();
+    try {
+      const result = await read(context, check);
+      check();
+      return result;
+    } catch (error) {
+      check();
+      throw error;
+    }
+  };
+}
+
+/** Pin viewer-sensitive PostgREST requests to the verified local session. */
+export async function accountAuthorization(userId: string | undefined, check: () => void) {
+  const { data, error } = await supabase.auth.getSession();
+  check();
+  if (error) throw error;
+  const session = data.session;
+  if (!session?.access_token || session.user.id !== userId) throw new CancelledError();
+  return `Bearer ${session.access_token}`;
 }
 
 /** Bounded local-session reads for public entry routes as well as the shell. */

@@ -1,3 +1,4 @@
+import { captureAccountDraftGuard } from "@/lib/browser-data";
 import { HistoryBackLink } from "./HistoryBackLink";
 import { safeBack } from "@/lib/in-app-back";
 import {
@@ -191,6 +192,7 @@ export function BulkWorkoutSessionView({
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const [draftIsCurrent] = useState(captureAccountDraftGuard);
   const [drafts, setDrafts] = useState<Record<string, SetDraft>>(() =>
     readLocalDrafts(
       session,
@@ -278,16 +280,17 @@ export function BulkWorkoutSessionView({
 
   async function persist(setId: string) {
     timers.current.delete(setId);
-    if (discardStarted.current) return;
+    if (discardStarted.current || !draftIsCurrent()) return;
     const draft = draftsRef.current[setId];
     if (!draft || !dirty.current.has(setId)) return;
     const existing = pending.current.get(setId);
     if (existing) await existing;
-    if (discardStarted.current) return;
+    if (discardStarted.current || !draftIsCurrent()) return;
     const write = (async () => {
       setSaving((value) => new Set(value).add(setId));
       try {
         await saveBulkTrainingSet(session.id, draft);
+        if (!draftIsCurrent()) return;
         if (draftsRef.current[setId] === draft) dirty.current.delete(setId);
         if (dirty.current.size === 0) clearLocalDrafts(session);
         else writeLocalDrafts(session, draftsRef.current);
@@ -315,7 +318,7 @@ export function BulkWorkoutSessionView({
   }
 
   function update(setId: string, patch: Partial<SetDraft>) {
-    if (terminalPending.current) return;
+    if (terminalPending.current || !draftIsCurrent()) return;
     const next = {
       ...draftsRef.current,
       [setId]: { ...draftsRef.current[setId]!, ...patch },
@@ -344,6 +347,7 @@ export function BulkWorkoutSessionView({
   }
 
   async function refresh(includeDetail = true) {
+    if (!draftIsCurrent()) return;
     await Promise.all([
       ...(includeDetail
         ? [queryClient.invalidateQueries({ queryKey: ["bulk-training-session", session.id] })]
@@ -391,7 +395,7 @@ export function BulkWorkoutSessionView({
       delete nextDrafts[setId];
       draftsRef.current = nextDrafts;
       setDrafts(nextDrafts);
-      writeLocalDrafts(session, nextDrafts);
+      if (draftIsCurrent()) writeLocalDrafts(session, nextDrafts);
       await refresh();
     } catch (error) {
       if (wasDirty) {
@@ -419,9 +423,12 @@ export function BulkWorkoutSessionView({
     setFinishing(true);
     try {
       await flushAll();
+      if (!draftIsCurrent()) return;
       await finishBulkTrainingSession(session.id, confirmIncomplete);
+      if (!draftIsCurrent()) return;
       clearLocalDrafts(session);
       await refresh();
+      if (!draftIsCurrent()) return;
       toast.success("Workout completed");
       setRestDeadline(null);
     } catch (error) {
@@ -434,7 +441,13 @@ export function BulkWorkoutSessionView({
   }
 
   async function discard() {
-    if (terminalPending.current || addPending.current.size || removePending.current.size) return;
+    if (
+      !draftIsCurrent() ||
+      terminalPending.current ||
+      addPending.current.size ||
+      removePending.current.size
+    )
+      return;
     terminalPending.current = true;
     discardStarted.current = true;
     setOpenSetId(null);
@@ -443,8 +456,10 @@ export function BulkWorkoutSessionView({
       timers.current.forEach(clearTimeout);
       timers.current.clear();
       await Promise.all([...pending.current.values()]);
+      if (!draftIsCurrent()) return;
       await discardBulkTrainingSession(session.id);
     } catch (error) {
+      if (!draftIsCurrent()) return;
       discardStarted.current = false;
       terminalPending.current = false;
       // The deletion failed: retain drafts and resume their normal autosave path.
@@ -461,6 +476,7 @@ export function BulkWorkoutSessionView({
     }
 
     // Deletion is committed. Keep the terminal guard set even if leaving/refreshing fails.
+    if (!draftIsCurrent()) return;
     dirty.current.clear();
     clearLocalDrafts(session);
     onDiscarded?.();
@@ -470,6 +486,7 @@ export function BulkWorkoutSessionView({
       queryClient.cancelQueries({ queryKey: detailKey, exact: true }),
       queryClient.cancelQueries({ queryKey: activeKey, exact: true }),
     ]);
+    if (!draftIsCurrent()) return;
     queryClient.setQueryData(detailKey, null);
     queryClient.setQueryData<BulkTrainingSession | null>(activeKey, (current) =>
       current?.id === session.id ? null : current,

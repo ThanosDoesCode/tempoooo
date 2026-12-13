@@ -46,6 +46,7 @@ import {
   workoutMetrics,
 } from "@/lib/training";
 import { cacheWorkoutDraft, clearWorkoutDraft, readWorkoutDraft } from "@/lib/workout-draft";
+import { captureAccountDraftGuard } from "@/lib/browser-data";
 
 const inputClass =
   "num mt-1 min-h-11 w-full min-w-0 rounded-xl border border-input bg-elevated px-2 py-2 text-center text-base font-semibold outline-none focus:border-ring";
@@ -73,6 +74,7 @@ export function TrainingSession({
   ) => Promise<void>;
   readOnly?: boolean;
 }) {
+  const [draftIsCurrent] = useState(captureAccountDraftGuard);
   const [restored] = useState(() => (readOnly ? null : readWorkoutDraft(cacheKey, date)));
   const [storedAtOpen] = useState(() => !!restored || !!data.workouts[date]);
   const [workout, setWorkout] = useState<Workout>(
@@ -105,7 +107,7 @@ export function TrainingSession({
   }, []);
 
   const persist = async (next: Workout, finishing = false) => {
-    if (readOnly) return;
+    if (readOnly || !draftIsCurrent()) return;
     const version = ++revision.current;
     const cached = finishing ? current.current : next;
     setSync("saving");
@@ -113,7 +115,7 @@ export function TrainingSession({
     if (!finishing) setCacheError(!cacheWorkoutDraft(cacheKey, next));
     try {
       await onSave(next);
-      if (version !== revision.current) return;
+      if (version !== revision.current || !draftIsCurrent()) return;
       clearWorkoutDraft(cacheKey, cached);
       setSync("saved");
       failedAttempt.current = null;
@@ -200,7 +202,7 @@ export function TrainingSession({
       current.current = next;
       setWorkout(next);
       setSync("saved");
-      clearWorkoutDraft(cacheKey, next);
+      if (draftIsCurrent()) clearWorkoutDraft(cacheKey, next);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not remove this exercise.");
     } finally {

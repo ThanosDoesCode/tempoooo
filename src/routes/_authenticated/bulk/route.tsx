@@ -24,15 +24,21 @@ import { developmentErrorDiagnostic, userFacingError } from "@/lib/network-error
 import { isExpectedQueryCancellation } from "@/lib/query-cancellation";
 import { withStartupDeadline } from "@/lib/startup";
 import { QueryCancellationRecovery } from "@/components/QueryCancellationRecovery";
+import { assertCurrentAuthIdentity, captureAuthIdentity } from "@/lib/auth";
 
 export const Route = createFileRoute("/_authenticated/bulk")({
-  beforeLoad: async ({ context, location }) => {
+  beforeLoad: async ({ context, location, abortController }) => {
+    const revision = captureAuthIdentity();
+    const check = () =>
+      assertCurrentAuthIdentity(revision, abortController?.signal, context.user.id);
+    check();
     const preferred = preferredBulkMembership(
       await withStartupDeadline(
-        context.queryClient.ensureQueryData(bulkOwnerQueryOptions()),
+        context.queryClient.ensureQueryData(bulkOwnerQueryOptions(context.user.id)),
         "memberships",
       ),
     );
+    check();
     const today = location.pathname === "/bulk" || location.pathname === "/bulk/";
     if (!preferred && today) return;
     // Challenge-only accounts never get auto-launched into fitness onboarding when they reach a

@@ -8,7 +8,7 @@ import {
   notificationMessage,
 } from "../src/lib/account-notification-model.ts";
 import { accountUI } from "./account-ui-fixture.mjs";
-import { presentationComponent } from "./presentation-component-fixture.mjs";
+import { accountReadFixture, presentationComponent } from "./presentation-component-fixture.mjs";
 import { QUERY_PAGE_SIZE, readAllByKey } from "../src/lib/query-pagination.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -200,6 +200,10 @@ test("server functions ignore forged client actor/recipient and use authenticate
     });
   }
   await exports.listAccountNotifications({ data: { userId: other } });
+  await assert.rejects(
+    exports.listAccountNotifications({ data: { expectedUserId: other } }),
+    /account changed/,
+  );
   assert.deepEqual(calls, [
     ["accept", caller, invitation],
     ["decline", caller, invitation],
@@ -280,7 +284,7 @@ test("notification cache is account-specific and cleared on logout/account switc
   const { accountNotificationsQueryOptions } = presentationComponent(
     "src/lib/account-notifications.ts",
     {
-      "./auth": {},
+      "./auth": accountReadFixture(),
       "./challenge-invitations": {},
       "./network-errors": { readRetryDelay: () => 0, shouldRetryRead: () => false },
       "./privileged-rpcs.functions": { listAccountNotifications: async () => [] },
@@ -301,8 +305,7 @@ test("notification cache is account-specific and cleared on logout/account switc
 
 test("notification Challenge deep link remains member-scoped and leaves default routing unchanged", () => {
   const source = read("src/lib/challenge.ts");
-  assert.match(source, /challengeId\s*\?\s*\["challenge", challengeId\]\s*:\s*\["challenge"\]/);
-  assert.match(source, /\["challenge", "account", userId, challengeId \?\? null\]/);
+  assert.match(source, /\["challenge", "account", userId \?\? null, challengeId \?\? null\]/);
   assert.match(source, /\.eq\("user_id", uid\)/);
   assert.match(source, /if \(challengeId\) query = query\.eq\("challenge_id", challengeId\)/);
   assert.match(read("src/routes/_authenticated/challenge/index.tsx"), /Route\.useSearch\(\)/);

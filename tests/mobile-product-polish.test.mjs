@@ -281,8 +281,8 @@ test("Goal discovery is persisted on the self-owned profile and activation ackno
   assert.match(migration, /ADD COLUMN goal_seen_at timestamptz/);
   assert.doesNotMatch(migration, /CREATE POLICY|GRANT|DISABLE ROW LEVEL SECURITY/);
   assert.match(initial, /profiles self update[\s\S]*id = auth\.uid\(\)/);
-  assert.match(discovery, /\.eq\("id", auth\.user\.id\)/);
-  assert.match(discovery, /setQueryData\(\["goal-discovery"\]/);
+  assert.match(discovery, /\.eq\("id", userId!?\)/);
+  assert.match(discovery, /setQueryData\(key/);
   assert.match(profile, /acknowledgeGoal\(\)/);
   assert.match(onboarding, /await acknowledgeGoal\(\)\.catch/);
 });

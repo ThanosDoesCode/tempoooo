@@ -23,7 +23,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { WorkoutTemplateEditor } from "@/components/WorkoutTemplateEditor";
-import { useAuth } from "@/lib/auth";
+import { captureAccountGuard, useAuth } from "@/lib/auth";
 import { useBulkMeta } from "@/lib/store";
 import { bulkPlanModeFor, useMemberships } from "@/lib/bulk-access";
 import { userFacingError } from "@/lib/network-errors";
@@ -402,6 +402,7 @@ export function WorkoutDetail({
 }) {
   const query = usePrivateWorkout(userId, profileId, workoutId);
   const cache = useQueryClient();
+  const isCurrent = captureAccountGuard(userId);
   const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
   const setEdit = (next: boolean) =>
@@ -420,9 +421,10 @@ export function WorkoutDetail({
           workout={workout}
           onCancel={() => void setEdit(false)}
           onSaved={async (saved) => {
+            if (!isCurrent()) return;
             cache.setQueryData(workoutDetailKey(userId, profileId, workoutId), saved);
             await cache.invalidateQueries({ queryKey: workoutListKey(userId, profileId) });
-            await setEdit(false);
+            if (isCurrent()) await setEdit(false);
           }}
         />
       ) : (

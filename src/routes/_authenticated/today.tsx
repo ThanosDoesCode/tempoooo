@@ -8,7 +8,7 @@ import { withStartupDeadline } from "@/lib/startup";
 export const Route = createFileRoute("/_authenticated/today")({
   beforeLoad: async ({ context }) => {
     const memberships = await withStartupDeadline(
-      context.queryClient.ensureQueryData(bulkOwnerQueryOptions()),
+      context.queryClient.ensureQueryData(bulkOwnerQueryOptions(context.user.id)),
       "memberships",
     );
     if (accountProductMode(memberships) === "core") {

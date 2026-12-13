@@ -521,7 +521,10 @@ test("overlapping page boundaries never double-count an activity", async () => {
 test("the Endurance query pages the shared fetch within the selected range", async () => {
   const challenge = await read("src/lib/challenge.ts");
   assert.match(challenge, /collectActivityPages\(async \(cursor\) =>/);
-  assert.match(challenge, /fetchActivityPage\(challengeId, cursor, range, pageSize,\s*signal\)/);
+  assert.match(
+    challenge,
+    /fetchActivityPage\(\s*challengeId,\s*cursor,\s*range,\s*pageSize,\s*signal,\s*authorization,?\s*\)/,
+  );
   assert.match(challenge, /pageSize = ACTIVITY_PAGE_SIZE/); // sensible fixed page size, range-bounded
 });
 

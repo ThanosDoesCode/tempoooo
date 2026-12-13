@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { CreateWorkoutDialog } from "@/components/MyWorkouts";
 import { WorkoutTemplateEditor } from "@/components/WorkoutTemplateEditor";
-import { useAuth } from "@/lib/auth";
+import { captureAccountGuard, useAuth } from "@/lib/auth";
 import { useBulkMeta } from "@/lib/store";
 import { bulkPlanModeFor, useMemberships } from "@/lib/bulk-access";
 import { userFacingError } from "@/lib/network-errors";
@@ -66,6 +66,7 @@ export function PlanDayWorkoutActions({
   profileId: string;
 }) {
   const cache = useQueryClient();
+  const isCurrent = captureAccountGuard(userId);
   const [view, setView] = useState<"choose" | "save" | "edit" | "created" | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createdId, setCreatedId] = useState<string | null>(null);
@@ -139,8 +140,10 @@ export function PlanDayWorkoutActions({
     setError(null);
     try {
       const saved = await copyPlanDayToWorkout(userId, profileId, request.current);
+      if (!isCurrent()) return;
       cache.setQueryData(workoutDetailKey(userId, profileId, saved.id), saved);
       await cache.invalidateQueries({ queryKey: workoutListKey(userId, profileId) });
+      if (!isCurrent()) return;
       request.current = null;
       setView(null);
       toast.success("Saved to My workouts");
@@ -352,8 +355,10 @@ export function PlanDayWorkoutActions({
                 workout={created.data}
                 onCancel={() => setView(null)}
                 onSaved={async (saved) => {
+                  if (!isCurrent()) return;
                   cache.setQueryData(workoutDetailKey(userId, profileId, saved.id), saved);
                   await cache.invalidateQueries({ queryKey: workoutListKey(userId, profileId) });
+                  if (!isCurrent()) return;
                   setTitle(saved.title);
                   setPicked(saved);
                   setView("created");

@@ -1,3 +1,5 @@
+import * as browserData from "../src/lib/browser-data.ts";
+import { resetUserScopedQueries } from "../src/lib/query-cancellation.ts";
 import * as navigation from "../src/lib/in-app-back.ts";
 import { QueryClient, QueryObserver, isCancelledError } from "@tanstack/react-query";
 import { test } from "node:test";
@@ -108,6 +110,7 @@ function fixture(source, exportName, initialProps, options = {}) {
     if (fail) throw Error("Network request failed");
   };
   const modules = {
+    "@/lib/browser-data": browserData,
     react: {
       useState(initial) {
         const i = index++;
@@ -549,6 +552,47 @@ test("successful discard suppresses unavailable rendering before clearing detail
   }
 });
 
+test("a stale discard acknowledgement cannot republish cache or navigate after the account changes", async (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  t.after(() => client.clear());
+  const value = session();
+  const detail = ["bulk-training-session", value.id];
+  const active = ["bulk-training-session", "active", value.bulkProfileId];
+  client.setQueryData(detail, value);
+  client.setQueryData(active, value);
+  let release;
+  let announced = false;
+  const f = fixture(
+    workoutSource,
+    "BulkWorkoutSessionView",
+    {
+      session: value,
+      progression: {},
+      onDiscarded: () => {
+        announced = true;
+      },
+    },
+    { modules: { "@tanstack/react-query": { useQueryClient: () => client } } },
+  );
+  f.setBlocker(new Promise((resolve) => (release = resolve)));
+  discardConfirmation(f).props.onClick({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(f.calls.filter(([name]) => name === "discardBulkTrainingSession").length, 1);
+  browserData.clearAccountScopedBrowserData(null, null);
+  resetUserScopedQueries(client);
+  // The account can even return and populate the same active-query key before the acknowledgement.
+  browserData.clearAccountScopedBrowserData(null, null);
+  resetUserScopedQueries(client);
+  const fresh = { ...value, updatedAt: "fresh snapshot" };
+  client.setQueryData(active, fresh);
+  release();
+  await new Promise(setImmediate);
+  assert.equal(client.getQueryData(detail), undefined);
+  assert.equal(client.getQueryData(active), fresh);
+  assert.equal(f.destinations.length, 0);
+  assert.equal(announced, false);
+});
+
 test("navigation/refresh failures after committed discard are never reported as failed deletion", async () => {
   for (const failNavigation of [true, false]) {
     const f = fixture(
@@ -752,6 +796,40 @@ test("Phase 5 resumes server and unsynced RPE without another session or cross-a
     progression: {},
   });
   assert.equal(setRows(fresh.render())[0].props.draft.rpe, 9.5);
+});
+
+test("in-flight autosave and a queued edit cannot recreate a cleared account draft", async () => {
+  const f = fixture(workoutSource, "BulkWorkoutSessionView", {
+    session: session(),
+    progression: {},
+  });
+  const key = "tempo:bulk-workout-draft:owner1:session1";
+  let release;
+  f.setBlocker(new Promise((resolve) => (release = resolve)));
+
+  setRows(f.render())[0].props.onChange({ bilateralWeight: 20, bilateralReps: 10 });
+  const saving = f.flushTimers();
+  assert.equal(f.calls.filter(([name]) => name === "saveBulkTrainingSet").length, 1);
+  setRows(f.render())[0].props.onChange({ bilateralReps: 11 });
+  assert.ok(f.storage.has(key));
+
+  browserData.clearAccountScopedBrowserData(
+    {
+      get length() {
+        return f.storage.size;
+      },
+      key: (index) => [...f.storage.keys()][index],
+      removeItem: (name) => f.storage.delete(name),
+    },
+    null,
+  );
+  assert.equal(f.storage.has(key), false);
+  release();
+  await saving;
+  await f.flushTimers();
+
+  assert.equal(f.storage.has(key), false);
+  assert.equal(f.calls.filter(([name]) => name === "saveBulkTrainingSet").length, 1);
 });
 
 test("Phase 5 RPE drawer keeps original optional choices and saves through the row's existing callback", () => {

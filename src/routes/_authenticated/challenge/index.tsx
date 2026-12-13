@@ -103,10 +103,10 @@ function ChallengeHome() {
 
   // Warm the two small datasets used by History and Money.
   useEffect(() => {
-    if (!challenge) return;
-    void qc.prefetchQuery(weeksQueryOptions(challenge.id));
-    void qc.prefetchQuery(paymentsQueryOptions(challenge.id));
-  }, [challenge, qc]);
+    if (!challenge || !user) return;
+    void qc.prefetchQuery(weeksQueryOptions(challenge.id, user.id));
+    void qc.prefetchQuery(paymentsQueryOptions(challenge.id, user.id));
+  }, [challenge, qc, user]);
 
   const week = useMemo(() => {
     if (!challenge) return null;

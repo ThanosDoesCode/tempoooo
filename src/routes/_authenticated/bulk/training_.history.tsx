@@ -34,6 +34,7 @@ import { useActiveTrainingPlan } from "@/lib/training-plans-query";
 import { bulkPlanModeFor, useMemberships } from "@/lib/bulk-access";
 import { resolveWeeklyWorkoutTarget } from "@/lib/goal-metrics";
 import { useAuth } from "@/lib/auth";
+import { historyDraftKey } from "@/lib/browser-data";
 
 export const Route = createFileRoute("/_authenticated/bulk/training_/history")({
   validateSearch: z.object({
@@ -179,11 +180,12 @@ function TrainingHistoryPage() {
             }
             onSaveTime={(date, start, end) => saveTime(selected, date, start, end)}
             legacyEditor={
-              selected.legacy ? (
+              selected.legacy && user && bulkId ? (
                 <TrainingSession
+                  key={historyDraftKey(user.id, bulkId, selected.date)}
                   data={data!}
                   date={selected.date}
-                  cacheKey={`tempo:history-edit:${bulkId}:${selected.date}`}
+                  cacheKey={historyDraftKey(user.id, bulkId, selected.date)}
                   onSave={async (workout) => {
                     await saveWorkout(workout, user?.id);
                     await refresh();

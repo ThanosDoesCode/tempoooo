@@ -1,4 +1,9 @@
-import { isCancelledError, type Query, type QueryClient } from "@tanstack/react-query";
+import {
+  isCancelledError,
+  notifyManager,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 const USER_SCOPED_QUERY_ROOTS = new Set([
   "authenticated-user",
@@ -9,6 +14,7 @@ const USER_SCOPED_QUERY_ROOTS = new Set([
   "bulk-exercise-library",
   "bulk-training-plan-templates",
   "bulk-training-plan",
+  "bulk-training-plans",
   "bulk-training-plan-detail",
   "bulk-training-session",
   "bulk-training-sessions",
@@ -21,6 +27,11 @@ const USER_SCOPED_QUERY_ROOTS = new Set([
   "bulk-progress-summary",
   "bulk-weekly-recommendation",
   "bulk-progress-photos",
+  "bulk-today",
+  "goal-settings-dashboard",
+  "workout-templates",
+  "workout-template",
+  "planned-activities",
   "admin-diagnostics",
   "challenge",
   "challenge-members",
@@ -34,6 +45,7 @@ const USER_SCOPED_QUERY_ROOTS = new Set([
   "challenge-week-targets",
   "challenge-adjustments",
   "account-notifications",
+  "notification-settings",
   "community",
   "streak",
   "streak-frozen",
@@ -56,10 +68,16 @@ function isUserScopedQuery(query: Query): boolean {
   return typeof root === "string" && USER_SCOPED_QUERY_ROOTS.has(root);
 }
 
-export async function resetUserScopedQueries(queryClient: QueryClient): Promise<void> {
-  const filters = { predicate: isUserScopedQuery };
-  await queryClient.cancelQueries(filters, { silent: true });
-  await queryClient.resetQueries(filters);
+export function resetUserScopedQueries(queryClient: QueryClient): void {
+  const cache = queryClient.getQueryCache();
+  notifyManager.batch(() => {
+    for (const query of cache.findAll({ predicate: isUserScopedQuery })) {
+      // Removal alone does not clear an observer's last result. reset() cancels the
+      // transport and publishes the empty state without QueryClient's active refetch.
+      if (query.getObserversCount()) query.reset();
+      else cache.remove(query);
+    }
+  });
 }
 
 export async function recoverChallengeRoute(

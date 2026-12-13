@@ -86,6 +86,7 @@ function setupFixture() {
   const ui = accountUI("src/routes/_authenticated/bulk-onboarding.tsx", "Route", {
     "@tanstack/react-query": { useQueryClient: () => ({}) },
     "@/lib/bulk-access": {},
+    "@/lib/auth": { useAuth: () => ({ user: { id: "owner" } }) },
     "@/lib/bulk-onboarding": onboarding,
     "@/lib/network-errors": { userFacingError: () => "failed" },
     "@/lib/goal-discovery": { useAcknowledgeGoal: () => () => {} },

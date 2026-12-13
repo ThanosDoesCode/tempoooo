@@ -1,6 +1,6 @@
-import { assertCurrentAuthIdentity, captureAuthIdentity, useAuth } from "./auth";
+import { accountAuthorization, accountQueryFn, useAuth } from "./auth";
 import { addDays, format, parseISO } from "date-fns";
-import { queryOptions, useQuery, useInfiniteQuery, CancelledError } from "@tanstack/react-query";
+import { queryOptions, useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
   ACTIVITY_FIELDS,
@@ -332,42 +332,28 @@ export function hoursLeft(challenge: Challenge, weekNumber: number) {
 
 /** Only challenges the signed-in user is still a member of. Leaving frees them to start a new one. */
 export const myChallengeQueryOptions = (challengeId?: string, userId?: string) => {
-  const revision = captureAuthIdentity();
   return queryOptions({
-    queryKey: userId
-      ? ["challenge", "account", userId, challengeId ?? null]
-      : challengeId
-        ? ["challenge", challengeId]
-        : ["challenge"],
+    queryKey: ["challenge", "account", userId ?? null, challengeId ?? null],
+    enabled: !!userId,
     staleTime: 5 * 60_000,
-    queryFn: async (context?: { signal?: AbortSignal }) => {
-      const signal = context?.signal;
-      const check = () => assertCurrentAuthIdentity(revision, signal, userId);
-      check();
-      // The session lookup is local; RLS still authenticates the joined database read.
-      const { data: auth, error: sessionError } = await supabase.auth.getSession();
-      check();
-      if (sessionError) throw sessionError;
-      const uid = auth.session?.user.id;
-      if (userId && uid !== userId) throw new CancelledError();
-      assertCurrentAuthIdentity(revision, signal, userId ?? uid);
-      if (!uid) return null;
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       let query = supabase
         .from("challenge_members")
         .select(
           "joined_at, challenges!inner(id, created_by, name, start_date, duration_weeks, timezone, weekly_target_km, penalty_mode, penalty_high_eur, penalty_medium_eur, penalty_low_eur, penalty_high_custom, penalty_medium_custom, penalty_low_custom, legacy_photo_owed, travel_pause_enabled, travel_pause_home_countries, running_ratio, cycling_ratio, max_members, status)",
         )
-        .eq("user_id", uid);
+        .eq("user_id", userId!)
+        .setHeader("Authorization", authorization);
       if (challengeId) query = query.eq("challenge_id", challengeId);
       let request = query.order("joined_at", { ascending: false }).limit(1);
       if (signal) request = request.abortSignal(signal);
       const { data, error } = await request.maybeSingle();
-      check();
       if (error) throw error;
       const joined = (data as unknown as { challenges?: Challenge | Challenge[] } | null)
         ?.challenges;
       return (Array.isArray(joined) ? joined[0] : joined) ?? null;
-    },
+    }),
   });
 };
 
@@ -390,17 +376,22 @@ export async function leaveChallenge(challengeId: string) {
 }
 
 export function useChallengeMembers(challengeId: string | undefined) {
+  const { user } = useAuth();
+  const userId = user?.id;
   return useQuery({
-    enabled: !!challengeId,
-    queryKey: ["challenge-members", challengeId],
+    enabled: !!challengeId && !!userId,
+    queryKey: ["challenge-members", challengeId, userId],
     staleTime: 5 * 60_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const [members, profiles] = await Promise.all([
         supabase
           .from("challenge_members")
           .select("user_id, joined_at")
-          .eq("challenge_id", challengeId!),
-        getRelatedProfiles(),
+          .eq("challenge_id", challengeId!)
+          .setHeader("Authorization", authorization)
+          .abortSignal(signal!),
+        getRelatedProfiles({ data: { expectedUserId: userId! } }),
       ]);
       if (members.error) throw members.error;
       const names = new Map((profiles ?? []).map((p) => [p.id, p.display_name || "Athlete"]));
@@ -408,7 +399,7 @@ export function useChallengeMembers(challengeId: string | undefined) {
         userId: m.user_id,
         name: names.get(m.user_id) ?? "Athlete",
       }));
-    },
+    }),
   });
 }
 
@@ -418,6 +409,7 @@ export async function fetchActivityPage(
   range?: ActivityDateRange,
   pageSize = ACTIVITY_PAGE_SIZE,
   signal?: AbortSignal,
+  authorization?: string,
 ) {
   let query = supabase
     .from("challenge_activities")
@@ -429,37 +421,43 @@ export async function fetchActivityPage(
     .limit(pageSize + 1);
   if (range) query = query.gte("activity_date", range.start).lte("activity_date", range.end);
   if (cursor) query = query.or(activityCursorFilter(cursor));
+  if (authorization) query = query.setHeader("Authorization", authorization);
   const { data, error } = await (signal ? query.abortSignal(signal) : query);
   if (error) throw error;
   return activityPage((data ?? []) as unknown as Activity[], pageSize);
 }
 
-export const activityQueryOptions = (activityId: string) =>
+export const activityQueryOptions = (activityId: string, userId?: string) =>
   queryOptions({
-    queryKey: ["challenge-activity", activityId],
+    queryKey: ["challenge-activity", activityId, userId],
     staleTime: 30_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const { data, error } = await supabase
         .from("challenge_activities")
         .select(ACTIVITY_FIELDS)
         .eq("id", activityId)
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!)
         .maybeSingle();
       if (error) throw error;
       return (data as unknown as Activity | null) ?? null;
-    },
+    }),
   });
 
 /** A single activity by id for the detail screen. RLS still scopes it to challenge members. */
 export function useActivity(activityId: string | undefined) {
+  const { user } = useAuth();
   return useQuery({
-    ...activityQueryOptions(activityId ?? ""),
-    enabled: !!activityId,
+    ...activityQueryOptions(activityId ?? "", user?.id),
+    enabled: !!activityId && !!user,
   });
 }
 
 export function useActivities(challengeId: string | undefined, range?: ActivityDateRange) {
+  const { user } = useAuth();
   const query = useInfiniteQuery({
-    enabled: !!challengeId && (!range || !!range.start),
+    enabled: !!user && !!challengeId && (!range || !!range.start),
     queryKey: [
       "challenge-activities",
       challengeId,
@@ -467,21 +465,31 @@ export function useActivities(challengeId: string | undefined, range?: ActivityD
       range ? "week" : "recent-5-10",
       range?.start ?? null,
       range?.end ?? null,
+      user?.id,
     ],
     staleTime: 30_000,
     initialPageParam: null as ActivityCursor | null,
-    queryFn: ({ pageParam }) =>
-      fetchActivityPage(
-        challengeId!,
-        pageParam,
-        range,
-        range
-          ? ACTIVITY_PAGE_SIZE
-          : pageParam
-            ? RECENT_ACTIVITY_OLDER_PAGE_SIZE
-            : RECENT_ACTIVITY_FIRST_PAGE_SIZE,
-      ),
-    getNextPageParam: (page) => page.next ?? undefined,
+    queryFn: accountQueryFn(
+      user?.id,
+      async (
+        { pageParam, signal }: { pageParam: ActivityCursor | null; signal?: AbortSignal },
+        check,
+      ) =>
+        fetchActivityPage(
+          challengeId!,
+          pageParam,
+          range,
+          range
+            ? ACTIVITY_PAGE_SIZE
+            : pageParam
+              ? RECENT_ACTIVITY_OLDER_PAGE_SIZE
+              : RECENT_ACTIVITY_FIRST_PAGE_SIZE,
+          signal,
+          await accountAuthorization(user?.id, check),
+        ),
+    ),
+    getNextPageParam: (page: Awaited<ReturnType<typeof fetchActivityPage>>) =>
+      page.next ?? undefined,
   });
   return { ...query, activities: uniqueActivityPages(query.data?.pages ?? []) };
 }
@@ -499,11 +507,19 @@ export async function fetchActivitiesInRange(
   pageSize = ACTIVITY_PAGE_SIZE,
   signal?: AbortSignal,
   check = () => {},
+  authorization?: string,
 ) {
   const cursors = new Set<string>();
   return collectActivityPages(async (cursor) => {
     check();
-    const page = await fetchActivityPage(challengeId, cursor, range, pageSize, signal);
+    const page = await fetchActivityPage(
+      challengeId,
+      cursor,
+      range,
+      pageSize,
+      signal,
+      authorization,
+    );
     check();
     // Endurance needs exhaustive evidence, including when a transport cap removes the lookahead.
     // The shared recent feed retains its existing page contract; this reader drains to empty.
@@ -525,7 +541,6 @@ export const enduranceActivitiesQueryOptions = (
   range: ActivityDateRange,
   userId?: string,
 ) => {
-  const revision = captureAuthIdentity();
   return queryOptions({
     queryKey: [
       "challenge-activities",
@@ -536,10 +551,17 @@ export const enduranceActivitiesQueryOptions = (
       userId ?? null,
     ],
     staleTime: 60_000,
-    queryFn: (context?: { signal?: AbortSignal }) =>
-      fetchActivitiesInRange(challengeId, range, ACTIVITY_PAGE_SIZE, context?.signal, () =>
-        assertCurrentAuthIdentity(revision, context?.signal, userId),
+    enabled: !!userId,
+    queryFn: accountQueryFn(userId, async ({ signal }, check) =>
+      fetchActivitiesInRange(
+        challengeId,
+        range,
+        ACTIVITY_PAGE_SIZE,
+        signal,
+        check,
+        await accountAuthorization(userId, check),
       ),
+    ),
   });
 };
 
@@ -579,24 +601,30 @@ export type ActivitySummary = {
 };
 
 export function useActivitySummary(challengeId: string | undefined, range?: ActivityDateRange) {
+  const { user } = useAuth();
   return useQuery({
-    enabled: !!challengeId && (!range || !!range.start),
+    enabled: !!user && !!challengeId && (!range || !!range.start),
     queryKey: [
       "challenge-activities",
       challengeId,
       "summary",
       range?.start ?? null,
       range?.end ?? null,
+      user?.id,
     ],
     staleTime: 30_000,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc("challenge_activity_summary", {
-        _challenge: challengeId!,
-        ...(range ? { _start: range.start, _end: range.end } : {}),
-      });
+    queryFn: accountQueryFn(user?.id, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(user?.id, check);
+      const { data, error } = await supabase
+        .rpc("challenge_activity_summary", {
+          _challenge: challengeId!,
+          ...(range ? { _start: range.start, _end: range.end } : {}),
+        })
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!);
       if (error) throw error;
       return data as unknown as ActivitySummary[];
-    },
+    }),
   });
 }
 
@@ -634,75 +662,90 @@ export type OutgoingInvitation = {
 
 // Retain the latest unrevoked invitation after expiry/acceptance for honest state presentation.
 export function useOutgoingInvitation(challengeId: string | undefined, enabled = true) {
+  const { user } = useAuth();
   return useQuery({
-    enabled: !!challengeId && enabled,
-    queryKey: ["challenge-outgoing-invitation", challengeId],
+    enabled: !!user && !!challengeId && enabled,
+    queryKey: ["challenge-outgoing-invitation", challengeId, user?.id],
     staleTime: 30_000,
-    queryFn: async (): Promise<OutgoingInvitation | null> => {
-      const { data, error } = await supabase
-        .from("challenge_invitations")
-        .select("id, invited_username_snapshot, invited_user_id, expires_at, accepted_at")
-        .eq("challenge_id", challengeId!)
-        .is("revoked_at", null)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      if (!data) return null;
-      const row = data as unknown as {
-        id: string;
-        invited_username_snapshot: string | null;
-        invited_user_id: string | null;
-        accepted_at: string | null;
-        expires_at: string;
-      };
-      return {
-        id: row.id,
-        invited_username: row.invited_username_snapshot ?? "your opponent",
-        expires_at: row.expires_at,
-        invited_user_id: row.invited_user_id,
-        accepted_at: row.accepted_at,
-      };
-    },
+    queryFn: accountQueryFn(
+      user?.id,
+      async ({ signal }, check): Promise<OutgoingInvitation | null> => {
+        const authorization = await accountAuthorization(user?.id, check);
+        const { data, error } = await supabase
+          .from("challenge_invitations")
+          .select("id, invited_username_snapshot, invited_user_id, expires_at, accepted_at")
+          .eq("challenge_id", challengeId!)
+          .is("revoked_at", null)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .setHeader("Authorization", authorization)
+          .abortSignal(signal!)
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) return null;
+        const row = data as unknown as {
+          id: string;
+          invited_username_snapshot: string | null;
+          invited_user_id: string | null;
+          accepted_at: string | null;
+          expires_at: string;
+        };
+        return {
+          id: row.id,
+          invited_username: row.invited_username_snapshot ?? "your opponent",
+          expires_at: row.expires_at,
+          invited_user_id: row.invited_user_id,
+          accepted_at: row.accepted_at,
+        };
+      },
+    ),
   });
 }
 
 export function useTravelPauses(challengeId: string | undefined) {
+  const { user } = useAuth();
   return useQuery({
-    enabled: !!challengeId,
-    queryKey: ["challenge-travel-pauses", challengeId],
+    enabled: !!user && !!challengeId,
+    queryKey: ["challenge-travel-pauses", challengeId, user?.id],
     staleTime: 30_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(user?.id, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(user?.id, check);
       const { data, error } = await supabase
         .from("challenge_travel_pauses")
         .select("*")
         .eq("challenge_id", challengeId!)
-        .order("week_number", { ascending: true });
+        .order("week_number", { ascending: true })
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!);
       if (error) throw error;
       return (data ?? []) as unknown as TravelPause[];
-    },
+    }),
   });
 }
 
-export const weekTargetsQueryOptions = (challengeId: string) =>
+export const weekTargetsQueryOptions = (challengeId: string, userId?: string) =>
   queryOptions({
-    queryKey: ["challenge-week-targets", challengeId],
+    queryKey: ["challenge-week-targets", challengeId, userId],
     staleTime: 60_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const { data, error } = await supabase
         .from("challenge_week_targets")
         .select("*")
         .eq("challenge_id", challengeId)
-        .order("week_number", { ascending: true });
+        .order("week_number", { ascending: true })
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!);
       if (error) throw error;
       return (data ?? []) as unknown as WeekTargetOverride[];
-    },
+    }),
   });
 
 export function useWeekTargets(challengeId: string | undefined) {
+  const { user } = useAuth();
   return useQuery({
-    ...weekTargetsQueryOptions(challengeId ?? ""),
-    enabled: !!challengeId,
+    ...weekTargetsQueryOptions(challengeId ?? "", user?.id),
+    enabled: !!challengeId && !!user,
   });
 }
 
@@ -805,47 +848,55 @@ export type PaymentRow = {
   settled_by: string | null;
 };
 
-export const weeksQueryOptions = (challengeId: string) =>
+export const weeksQueryOptions = (challengeId: string, userId?: string) =>
   queryOptions({
-    queryKey: ["challenge-weeks", challengeId],
+    queryKey: ["challenge-weeks", challengeId, userId],
     staleTime: 60_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const { data, error } = await supabase
         .from("challenge_weeks")
         .select("*")
         .eq("challenge_id", challengeId)
-        .order("week_number", { ascending: false });
+        .order("week_number", { ascending: false })
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!);
       if (error) throw error;
       return (data ?? []) as unknown as WeekRow[];
-    },
+    }),
   });
 
 export function useWeeks(challengeId: string | undefined) {
+  const { user } = useAuth();
   return useQuery({
-    ...weeksQueryOptions(challengeId ?? ""),
-    enabled: !!challengeId,
+    ...weeksQueryOptions(challengeId ?? "", user?.id),
+    enabled: !!challengeId && !!user,
   });
 }
 
-export const paymentsQueryOptions = (challengeId: string) =>
+export const paymentsQueryOptions = (challengeId: string, userId?: string) =>
   queryOptions({
-    queryKey: ["challenge-payments", challengeId],
+    queryKey: ["challenge-payments", challengeId, userId],
     staleTime: 30_000,
-    queryFn: async () => {
+    queryFn: accountQueryFn(userId, async ({ signal }, check) => {
+      const authorization = await accountAuthorization(userId, check);
       const { data, error } = await supabase
         .from("challenge_payments")
         .select("*")
         .eq("challenge_id", challengeId)
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: false })
+        .setHeader("Authorization", authorization)
+        .abortSignal(signal!);
       if (error) throw error;
       return (data ?? []) as unknown as PaymentRow[];
-    },
+    }),
   });
 
 export function usePayments(challengeId: string | undefined) {
+  const { user } = useAuth();
   return useQuery({
-    ...paymentsQueryOptions(challengeId ?? ""),
-    enabled: !!challengeId,
+    ...paymentsQueryOptions(challengeId ?? "", user?.id),
+    enabled: !!challengeId && !!user,
   });
 }
 
