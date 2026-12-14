@@ -108,7 +108,14 @@ test("exercise progress history uses labeled, readable summaries", async () => {
     assert.match(source, new RegExp(copy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
   assert.doesNotMatch(source, /Best set \(last 90 days\)|Log at least two sessions/);
-  assert.match(source, /const history = exerciseHistory[\s\S]*?<ExerciseGraph history=\{history\}/);
+  assert.match(
+    source,
+    /const history = graphExercise\s*\? exerciseHistory\(data, graphExercise\)\.filter\(\(item\) => item.date <= date\)/,
+  );
+  assert.match(
+    source,
+    /graphExercise === def.name \? \([\s\S]*?<ExerciseGraph history=\{history\} chart=\{chart\}/,
+  );
 });
 
 test("Sharing is absent while personal Bulk activation guards remain", async () => {

@@ -2,15 +2,6 @@ import { format, parseISO } from "date-fns";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Trash2 } from "lucide-react";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { Card, Note, SectionTitle } from "./ui-kit";
 import { DecimalInput } from "./DecimalInput";
 import { ExerciseNotes } from "./ExerciseNotes";
@@ -48,6 +39,8 @@ import {
 import { cacheWorkoutDraft, clearWorkoutDraft, readWorkoutDraft } from "@/lib/workout-draft";
 import { captureAccountDraftGuard } from "@/lib/browser-data";
 import { workoutCompletionUnconfirmed } from "@/lib/workout-completion-sync";
+
+type ExerciseChartModule = typeof import("./LegacyExerciseChart");
 
 const inputClass =
   "num mt-1 min-h-11 w-full min-w-0 rounded-xl border border-input bg-elevated px-2 py-2 text-center text-base font-semibold outline-none focus:border-ring";
@@ -103,9 +96,26 @@ export function TrainingSession({
   const [completing, setCompleting] = useState(false);
   const [removingExercise, setRemovingExercise] = useState<string | null>(null);
   const [graphFor, setGraphFor] = useState<string | null>(null);
+  const [chart, setChart] = useState<ExerciseChartModule | "unavailable" | null>(null);
   const [restKey, setRestKey] = useState(0);
   const [restRunning, setRestRunning] = useState(false);
   const [now, setNow] = useState(() => new Date());
+  const graphExercise = draftIsCurrent() ? graphFor : null;
+  const history = graphExercise
+    ? exerciseHistory(data, graphExercise).filter((item) => item.date <= date)
+    : [];
+  const needsChart = history.length >= 2;
+  useEffect(() => {
+    if (!needsChart || chart) return;
+    let active = true;
+    const settle = (result: ExerciseChartModule | "unavailable") => {
+      if (active && draftIsCurrent()) setChart(result);
+    };
+    void import("./LegacyExerciseChart").then(settle, () => settle("unavailable"));
+    return () => {
+      active = false;
+    };
+  }, [needsChart, chart, draftIsCurrent]);
   useEffect(() => {
     mounted.current = true;
     const tick = () => setNow(new Date());
@@ -426,7 +436,6 @@ export function TrainingSession({
             const bw = isBodyweight(def.name);
             const stats = exerciseMetrics(entry);
             const best = bestRecentSet(data, def.name, date);
-            const history = exerciseHistory(data, def.name).filter((item) => item.date <= date);
             const removable =
               !!onRemoveExercise &&
               (data.targets.legacyExerciseDefinitions?.[workout.type] ?? []).some(
@@ -653,13 +662,13 @@ export function TrainingSession({
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => setGraphFor(graphFor === def.name ? null : def.name)}
-                  aria-expanded={graphFor === def.name}
+                  onClick={() => setGraphFor(graphExercise === def.name ? null : def.name)}
+                  aria-expanded={graphExercise === def.name}
                   className="mt-1 min-h-11 text-sm font-medium text-primary"
                 >
-                  {graphFor === def.name ? "Hide progress" : "View progress"}
+                  {graphExercise === def.name ? "Hide progress" : "View progress"}
                 </button>
-                {graphFor === def.name ? (
+                {graphExercise === def.name ? (
                   <div className="border-t border-border pt-3">
                     <div className="rounded-xl bg-elevated/70 p-3">
                       <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -680,7 +689,7 @@ export function TrainingSession({
                         </p>
                       )}
                     </div>
-                    <ExerciseGraph history={history} />
+                    <ExerciseGraph history={history} chart={chart} />
                     {history.length ? (
                       <p className="mt-4 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                         Past sessions
@@ -990,7 +999,13 @@ function RestTimer({
   );
 }
 
-function ExerciseGraph({ history }: { history: ReturnType<typeof exerciseHistory> }) {
+function ExerciseGraph({
+  history,
+  chart,
+}: {
+  history: ReturnType<typeof exerciseHistory>;
+  chart: ExerciseChartModule | "unavailable" | null;
+}) {
   if (history.length < 2)
     return (
       <p className="mt-3 text-xs text-muted-foreground">
@@ -999,49 +1014,15 @@ function ExerciseGraph({ history }: { history: ReturnType<typeof exerciseHistory
           : "No saved sessions yet. Complete this exercise to start tracking progress."}
       </p>
     );
+  if (chart && chart !== "unavailable") {
+    const { LegacyExerciseChart } = chart;
+    return <LegacyExerciseChart history={history} />;
+  }
   return (
-    <div className="mt-3 h-40">
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={history} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
-          <CartesianGrid stroke="var(--color-border)" vertical={false} />
-          <XAxis
-            dataKey="date"
-            tickFormatter={(d: string) => format(parseISO(d), "d MMM")}
-            tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }}
-            axisLine={false}
-            tickLine={false}
-          />
-          <YAxis
-            tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }}
-            axisLine={false}
-            tickLine={false}
-          />
-          <Tooltip
-            contentStyle={{
-              background: "var(--color-card)",
-              border: "1px solid var(--color-border)",
-              borderRadius: 12,
-              fontSize: 12,
-            }}
-          />
-          <Line
-            type="monotone"
-            dataKey="weight"
-            stroke="var(--color-chart-1)"
-            strokeWidth={2}
-            dot={false}
-            name="Load kg (effective for bodyweight)"
-          />
-          <Line
-            type="monotone"
-            dataKey="bestReps"
-            stroke="var(--color-chart-2)"
-            strokeWidth={2}
-            dot={false}
-            name="Best reps"
-          />
-        </LineChart>
-      </ResponsiveContainer>
-    </div>
+    <p role="status" className="mt-3 flex h-40 items-center text-xs text-muted-foreground">
+      {chart === "unavailable"
+        ? "Chart couldn’t load. Past sessions are still available below."
+        : "Loading progress chart…"}
+    </p>
   );
 }
