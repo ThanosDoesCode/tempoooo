@@ -16,8 +16,12 @@ const MAIN_HEADERS = new Set([
 /** Actionable account events, separate from browser/push notification settings. */
 export function NotificationBell() {
   const { pathname } = useLocation();
-  const { badgeCount: count } = useNotificationInbox();
   if (!MAIN_HEADERS.has(pathname.replace(/\/$/, ""))) return null;
+  return <VisibleNotificationBell />;
+}
+
+function VisibleNotificationBell() {
+  const { badgeCount: count } = useNotificationInbox();
   return (
     <Link
       to="/notifications"
