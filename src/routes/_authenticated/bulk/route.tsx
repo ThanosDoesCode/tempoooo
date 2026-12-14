@@ -26,6 +26,15 @@ import { withStartupDeadline } from "@/lib/startup";
 import { QueryCancellationRecovery } from "@/components/QueryCancellationRecovery";
 import { assertCurrentAuthIdentity, captureAuthIdentity } from "@/lib/auth";
 
+// These routes use their own readers and only need the selected profile from the Bulk store.
+function usesBulkMetadataOnly(pathname: string) {
+  return (
+    pathname === "/bulk/progress/achievements" ||
+    pathname === "/bulk/progress/endurance" ||
+    pathname === "/bulk/progress/endurance/"
+  );
+}
+
 export const Route = createFileRoute("/_authenticated/bulk")({
   beforeLoad: async ({ context, location, abortController }) => {
     const revision = captureAuthIdentity();
@@ -45,8 +54,8 @@ export const Route = createFileRoute("/_authenticated/bulk")({
     // fitness surface (a Progress/meal/workout tap or deep link). Show the gated screen with an
     // explicit "Start My Goal" action instead; onboarding stays opt-in.
     if (!preferred) throw redirect({ to: "/bulk-access-denied", replace: true });
-    // Historical screens retain lazy compatibility hydration; Today has bounded readers.
-    if (!today && location.pathname !== "/bulk/progress/achievements")
+    // Screens that consume the compatibility snapshot still hydrate it on intent or entry.
+    if (!today && !usesBulkMetadataOnly(location.pathname))
       void prefetchBulk(preferred.bulk_profile_id).catch(() => {
         // BulkLayout owns snapshot loading/error UI; history never holds the global cover.
       });
@@ -91,7 +100,7 @@ function BulkLayout() {
   const { bulkId } = useBulkMeta();
   const data = useAppData();
   const today = pathname === "/bulk" || pathname === "/bulk/";
-  const boundedHistory = pathname === "/bulk/progress/achievements";
+  const metadataOnly = usesBulkMetadataOnly(pathname);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -102,8 +111,8 @@ function BulkLayout() {
       if (!today) void navigate({ to: "/bulk-access-denied", replace: true });
       return;
     }
-    if (today || boundedHistory) {
-      if (boundedHistory) setError(null);
+    if (today || metadataOnly) {
+      if (metadataOnly) setError(null);
       selectBulk(preferred.bulk_profile_id, preferred.role);
       return;
     }
@@ -113,9 +122,9 @@ function BulkLayout() {
         setError(userFacingError(e, "load your plan"));
       });
     }
-  }, [memberships, bulkId, navigate, pathname, today, boundedHistory, data]);
+  }, [memberships, bulkId, navigate, pathname, today, metadataOnly, data]);
 
-  if (error && !today && !boundedHistory) {
+  if (error && !today && !metadataOnly) {
     return (
       <AppShell>
         <PageHeader title="Plan unavailable" />
@@ -139,7 +148,7 @@ function BulkLayout() {
   if (
     isLoading ||
     (!memberships && !error) ||
-    (preferred && (bulkId !== preferred.bulk_profile_id || (!today && !boundedHistory && !data)))
+    (preferred && (bulkId !== preferred.bulk_profile_id || (!today && !metadataOnly && !data)))
   ) {
     return <PageSkeleton label="Loading plan" />;
   }
