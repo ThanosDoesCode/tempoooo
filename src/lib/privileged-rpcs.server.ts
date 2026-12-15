@@ -422,3 +422,17 @@ export async function readAccountNotificationBadgeFor(caller: string) {
   const badge = await rpc<unknown>("account_notification_badge_v1", { _caller: caller });
   return parseAccountNotificationBadge(badge);
 }
+
+export async function readAccountNotificationPageFor(
+  caller: string,
+  pageSize: number,
+  cursor: import("./account-notification-page.ts").NotificationCursor | null,
+) {
+  const { parseNotificationPage } = await import("./account-notification-page.ts");
+  const result = await rpc<unknown>("account_notification_page_v1", {
+    _caller: caller,
+    _page_size: pageSize,
+    _cursor: cursor,
+  });
+  return parseNotificationPage(result, caller, pageSize, cursor);
+}

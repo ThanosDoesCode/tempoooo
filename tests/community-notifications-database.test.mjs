@@ -746,3 +746,46 @@ test("bounded badge matches the authored model for all authoritative kinds, stri
   assert.equal(new Date(result.nextExpiry).getTime(), new Date(eligible.expires_at).getTime());
   assert.equal((await badgeFor(actor)).count, 1, "other recipient's accepted event stays isolated");
 });
+
+test("versioned inbox uses the last source row with native timestamp precision and service-only grants", async () => {
+  const [actor, owner] = await pair();
+  const token = randomUUID();
+  await send(actor, owner, token);
+  const rel = await relationship(actor, owner);
+  await asService(db);
+  await db.query(
+    `INSERT INTO public.account_notification_events
+       (recipient_user_id, actor_user_id, event_type, community_relationship_id, community_request_id, dedupe_key, created_at)
+     SELECT $1,$2,'friend_request_accepted',$3,gen_random_uuid(),'page:'||$1::uuid::text||':'||i,
+            TIMESTAMPTZ '2026-12-01 10:00:00+00' + i * interval '1 microsecond'
+     FROM generate_series(1,21) i`,
+    [owner, actor, rel.id],
+  );
+  const sql = "SELECT public.account_notification_page_v1($1,20,$2::jsonb) AS page";
+  const get = async (after) => {
+    await db.exec("SET ROLE service_role");
+    try {
+      return (await db.query(sql, [owner, after])).rows[0].page;
+    } finally {
+      await asService(db);
+    }
+  };
+  const top = await get(null);
+  assert.equal(top.items.length, 20);
+  assert.equal(top.hasMore, true);
+  assert.equal(top.nextCursor.createdAt, top.items.at(-1).created_at);
+  assert.match(top.nextCursor.createdAt, /\.000003\+/);
+  await db.query("DELETE FROM public.account_notification_events WHERE id=$1", [top.nextCursor.id]);
+  const remaining = await get(JSON.stringify(top.nextCursor));
+  assert.equal(remaining.items.length, 2);
+  assert.equal(remaining.hasMore, false);
+  assert.equal(remaining.nextCursor, null);
+  for (const role of ["anon", "authenticated"]) {
+    await db.exec("SET ROLE " + role);
+    try {
+      await assert.rejects(db.query(sql, [owner, null]), (err) => err.code === "42501");
+    } finally {
+      await asService(db);
+    }
+  }
+});

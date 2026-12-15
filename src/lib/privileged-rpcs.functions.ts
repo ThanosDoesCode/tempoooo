@@ -1,3 +1,4 @@
+import { notificationPageInput } from "./account-notification-page.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -233,4 +234,15 @@ export const readAccountNotificationBadge = createServerFn({ method: "POST" })
     assertExpectedAccount(data, context.userId);
     const { readAccountNotificationBadgeFor } = await import("./privileged-rpcs.server");
     return readAccountNotificationBadgeFor(context.userId);
+  });
+
+export const readAccountNotificationPage = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data) => notificationPageInput.parse(data))
+  .handler(async ({ context, data }) => {
+    const { setResponseHeader } = await import("@tanstack/react-start/server");
+    setResponseHeader("Cache-Control", "private, no-store");
+    assertExpectedAccount(data, context.userId);
+    const { readAccountNotificationPageFor } = await import("./privileged-rpcs.server");
+    return readAccountNotificationPageFor(context.userId, data.pageSize, data.cursor);
   });

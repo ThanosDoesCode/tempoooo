@@ -2,6 +2,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChallengeInvitationList } from "./ChallengeInvitations";
 import { useNotificationInbox } from "@/lib/account-notifications";
+import { usePaginatedNotificationInbox } from "@/lib/account-notification-history";
+import { accountNotificationHistoryEnabled } from "@/lib/account-notification-history-feature";
 import {
   isCommunityNotification,
   notificationMessage,
@@ -11,8 +13,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { refreshAcknowledgedNotifications } from "@/lib/account-notification-sync";
 import { useNotificationAction } from "./useNotificationAction";
 
+const useInbox = accountNotificationHistoryEnabled
+  ? usePaginatedNotificationInbox
+  : useNotificationInbox;
+
 export function AccountNotificationInbox() {
-  const { events, invitations } = useNotificationInbox();
+  const inbox = useInbox();
+  const { events, invitations } = inbox;
+  const pagination = "pagination" in inbox ? inbox.pagination : undefined;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { pending, error, notice, begin } = useNotificationAction();
@@ -23,6 +31,13 @@ export function AccountNotificationInbox() {
         event.event_type !== "challenge_invitation_received" ||
         !(event.invitation_id && actionable.has(event.invitation_id)),
     ) ?? [];
+  const emptyHistory = pagination
+    ? pagination.verified &&
+      !pagination.hasMore &&
+      events.data?.length === 0 &&
+      invitations.data !== undefined &&
+      invitations.fetchStatus === "idle"
+    : !history.length;
 
   const read = async (event: AccountNotification, open = false) => {
     const action = begin(event.id, event.recipient_user_id);
@@ -78,11 +93,22 @@ export function AccountNotificationInbox() {
           Retry notifications
         </button>
       ) : null}
+      {pagination?.offline ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {events.data?.length
+            ? "Offline. Showing last loaded notifications."
+            : "Offline. Reconnect to verify notifications."}
+        </p>
+      ) : pagination?.stale ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Showing last loaded notifications.
+        </p>
+      ) : null}
       {!events.isLoading &&
       !invitations.isLoading &&
       !events.isError &&
       !invitations.isError &&
-      !history.length &&
+      emptyHistory &&
       !actionable.size ? (
         <div className="rounded-[20px] bg-card p-5">
           <h2 className="text-base font-semibold">You're all caught up.</h2>
@@ -137,6 +163,40 @@ export function AccountNotificationInbox() {
           </div>
         </article>
       ))}
+      {pagination?.reset && pagination.hasMore ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          History refreshed from the newest notifications. Load more to reopen older pages.
+        </p>
+      ) : null}
+      {pagination?.laterFailure ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Could not load older notifications.
+        </p>
+      ) : null}
+      {pagination?.hasMore ? (
+        <button
+          type="button"
+          className="min-h-11 w-full rounded-xl border border-border px-4 text-sm font-semibold disabled:opacity-60"
+          disabled={!pagination.canLoad}
+          onClick={pagination.loadMore}
+        >
+          {pagination.loadingMore
+            ? "Loading older notifications…"
+            : pagination.laterFailure
+              ? "Retry load more"
+              : "Load more"}
+        </button>
+      ) : null}
+      {pagination?.stale && !pagination.offline && !events.isError && !pagination.laterFailure ? (
+        <button
+          type="button"
+          className="min-h-11 text-sm font-semibold text-primary"
+          disabled={!pagination.canRefresh}
+          onClick={() => void events.refetch()}
+        >
+          Refresh history
+        </button>
+      ) : null}
     </div>
   );
 }

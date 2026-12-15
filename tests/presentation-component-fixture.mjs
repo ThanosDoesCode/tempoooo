@@ -73,6 +73,14 @@ export function presentationComponent(file, modules = {}, globals = {}) {
         return { accountNotificationBadgeEnabled: false };
       if (name === "./account-notification-badge.ts")
         return require("../src/lib/account-notification-badge.ts");
+      if (name === "@/lib/account-notification-history-feature")
+        return { accountNotificationHistoryEnabled: false };
+      if (name === "@/lib/account-notification-history") return {};
+      if (
+        name === "./account-notification-page.ts" ||
+        name === "./account-notification-history-cache.ts"
+      )
+        return require(`../src/lib/${name.slice(2)}`);
       if (name === "./useNotificationAction")
         return presentationComponent(
           "src/components/useNotificationAction.ts",

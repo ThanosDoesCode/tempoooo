@@ -1,4 +1,8 @@
 import { notifyManager, onlineManager, type QueryClient } from "@tanstack/react-query";
+import {
+  isNotificationHistoryKey,
+  refreshNotificationHistory,
+} from "./account-notification-history-cache.ts";
 import { StartupTimeoutError, withStartupDeadline } from "./startup.ts";
 
 export const PULL_REFRESH_THRESHOLD = 72;
@@ -43,12 +47,22 @@ export async function refreshActiveContent(
     if (initial === "obsolete") return "obsolete";
     const snapshot = !initial && refreshSnapshot ? refreshSnapshot() : false;
     const refresh = async (): Promise<PullRefreshOutcome> => {
+      const history = [...reads.keys()].filter((query) => isNotificationHistoryKey(query.queryKey));
+      if (!initial && history.length) {
+        // Joining an older-page read would report a refresh without reading page one.
+        await client.cancelQueries({ predicate: (query) => history.includes(query) });
+        if (signal.aborted || !isCurrent()) return "obsolete";
+      }
       const [, loadedSnapshot] = await Promise.all([
         // refetchQueries can resolve early for paused reads. Observe each actual promise,
         // with rejection handlers attached even when the gesture ends before reconnect.
         notifyManager.batch(() =>
           Promise.all(
-            [...reads.keys()].map((query) => query.fetch(undefined, { cancelRefetch: false })),
+            [...reads.keys()].map((query) =>
+              history.includes(query)
+                ? refreshNotificationHistory(query)
+                : query.fetch(undefined, { cancelRefetch: false }),
+            ),
           ),
         ),
         snapshot,
