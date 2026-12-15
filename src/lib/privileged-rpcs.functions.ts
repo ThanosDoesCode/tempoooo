@@ -223,3 +223,14 @@ export const listAccountNotifications = createServerFn({ method: "GET" })
     const { listAccountNotificationsFor } = await import("./privileged-rpcs.server");
     return listAccountNotificationsFor(context.userId);
   });
+
+export const readAccountNotificationBadge = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data) => z.object({ expectedUserId: z.string().uuid() }).strict().parse(data))
+  .handler(async ({ context, data }) => {
+    const { setResponseHeader } = await import("@tanstack/react-start/server");
+    setResponseHeader("Cache-Control", "private, no-store");
+    assertExpectedAccount(data, context.userId);
+    const { readAccountNotificationBadgeFor } = await import("./privileged-rpcs.server");
+    return readAccountNotificationBadgeFor(context.userId);
+  });

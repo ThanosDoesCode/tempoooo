@@ -143,6 +143,10 @@ export function accountUI(file, exportName, modules = {}, props = {}, globals = 
     dispose() {
       for (const slot of slots) slot?.cleanup?.();
     },
+    remount() {
+      this.dispose();
+      slots.length = 0;
+    },
   };
 }
 

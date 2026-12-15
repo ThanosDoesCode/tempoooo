@@ -8,6 +8,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { readRetryDelay, shouldRetryRead } from "./network-errors";
 import { assertCurrentAuthIdentity, captureAuthIdentity } from "./auth";
+import { captureSourceScope } from "./source-sync.ts";
+import { refreshAcknowledgedNotifications } from "./account-notification-sync.ts";
 
 export type CommunityPerson = {
   user_id: string;
@@ -230,6 +232,6 @@ export async function refreshCommunity(client: QueryClient, userId: string) {
   await Promise.all([
     client.invalidateQueries({ queryKey: communityKey(userId) }),
     // The same successful transaction can create or resolve in-app friend events.
-    client.invalidateQueries({ queryKey: ["account-notifications", userId] }),
+    refreshAcknowledgedNotifications(client, captureSourceScope(client, userId)),
   ]);
 }

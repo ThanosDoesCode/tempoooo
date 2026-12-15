@@ -11,6 +11,7 @@ import {
 import type { ChallengeInvitationTerms } from "@/lib/privileged-rpcs.server";
 import { countryListLabel } from "@/lib/countries";
 import { captureSourceScope, refreshRunStreak, refreshSourceReaders } from "@/lib/source-sync";
+import { refreshAcknowledgedNotifications } from "@/lib/account-notification-sync";
 
 export const Route = createFileRoute("/_authenticated/invite/challenge/$token")({
   head: () => ({
@@ -61,6 +62,7 @@ function AcceptChallenge() {
       await acceptChallengeInvitation({ data: { token } });
       if (!scope.isCurrent()) return;
       void refreshRunStreak(queryClient, scope);
+      void refreshAcknowledgedNotifications(queryClient, scope, true);
       if (scope.userId)
         void refreshSourceReaders(queryClient, [["challenge", "account", scope.userId]], scope);
       void navigate({ to: "/challenge" });

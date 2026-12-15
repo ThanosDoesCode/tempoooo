@@ -5,6 +5,7 @@ import type {
   AccountNotification,
   AccountNotificationEventType,
 } from "./account-notification-model";
+import { parseAccountNotificationBadge } from "./account-notification-badge.ts";
 
 type RelatedProfile = { id: string; display_name: string | null };
 
@@ -416,3 +417,8 @@ type AccountNotificationRow = Omit<
     revoked_at: string | null;
   } | null;
 };
+
+export async function readAccountNotificationBadgeFor(caller: string) {
+  const badge = await rpc<unknown>("account_notification_badge_v1", { _caller: caller });
+  return parseAccountNotificationBadge(badge);
+}

@@ -1,4 +1,5 @@
 interface ImportMetaEnv {
+  readonly VITE_ACCOUNT_NOTIFICATION_BADGE_ENABLED?: string;
   readonly VITE_COMMUNITY_RUN_RIDE_ENABLED: string | undefined;
   readonly VITE_COMMUNITY_RECOGNITION_ENABLED?: string;
   readonly VITE_COMMUNITY_FEED_ENABLED: string | undefined;

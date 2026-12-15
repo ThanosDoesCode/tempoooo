@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as pagination from "../src/lib/query-pagination.ts";
+import * as notificationBadge from "../src/lib/account-notification-badge.ts";
 
 // Execute the real server function; only its Supabase transport is simulated.
 const server = ts.transpileModule(readFileSync("src/lib/privileged-rpcs.server.ts", "utf8"), {
@@ -191,6 +192,7 @@ function fixture({ normalized = 0, legacy = 0, apiCap = 1000, ...options } = {})
     require(module) {
       if (module === "@/integrations/supabase/client.server") return { supabaseAdmin: admin };
       if (module === "./query-pagination") return pagination;
+      if (module === "./account-notification-badge.ts") return notificationBadge;
       throw new Error(`Unexpected dependency: ${module}`);
     },
   };

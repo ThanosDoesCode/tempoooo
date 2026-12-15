@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -76,12 +77,23 @@ for (const [type, expected] of [
   });
 }
 
-function fixture({ rows = [event()], invitations = [], failure = false } = {}) {
+function fixture({
+  rows = [event()],
+  invitations = [],
+  failure = false,
+  refreshFails = false,
+} = {}) {
   const calls = [];
   const events = { data: rows, isLoading: false, isError: false, refetch: async () => {} };
   const invitationQuery = { data: invitations, isLoading: false, isError: false };
+  const client = new QueryClient();
+  client.invalidateQueries = async ({ queryKey }) => {
+    calls.push(["invalidate", queryKey]);
+    if (refreshFails) throw new Error("refresh unavailable after acknowledgement");
+    events.data = events.data.map((item) => ({ ...item, read_at: new Date().toISOString() }));
+  };
   const ui = accountUI("src/components/AccountNotificationInbox.tsx", "AccountNotificationInbox", {
-    "./ChallengeInvitations": { ChallengeInvitations: "ChallengeInvitations" },
+    "./ChallengeInvitations": { ChallengeInvitationList: "ChallengeInvitations" },
     "@/lib/account-notifications": {
       useNotificationInbox: () => ({ events, invitations: invitationQuery }),
     },
@@ -94,14 +106,7 @@ function fixture({ rows = [event()], invitations = [], failure = false } = {}) {
         },
       },
     },
-    "@tanstack/react-query": {
-      useQueryClient: () => ({
-        invalidateQueries: async ({ queryKey }) => {
-          calls.push(["invalidate", queryKey]);
-          events.data = events.data.map((item) => ({ ...item, read_at: new Date().toISOString() }));
-        },
-      }),
-    },
+    "@tanstack/react-query": { useQueryClient: () => client },
     "@tanstack/react-router": {
       useNavigate: () => async (options) => calls.push(["navigate", options]),
     },
@@ -129,7 +134,7 @@ test("opening a response marks only its ID read and navigates to its stored Chal
   await f.ui.flush();
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls)), [
     ["rpc", "mark_account_notification_read", { _notification: row.id }],
-    ["invalidate", ["account-notifications"]],
+    ["invalidate", ["account-notifications", row.recipient_user_id]],
     ["navigate", { to: "/challenge", search: { challenge: row.challenge_id } }],
   ]);
   assert.equal(
@@ -147,6 +152,23 @@ test("read receipt failure remains local; empty and retry states do not alter se
   assert.match(fixture({ rows: [] }).ui.text(), /You're all caught up/);
   f.events.isError = true;
   assert.ok(f.ui.button("Retry notifications"));
+});
+
+test("committed read receipt is never retried or reported as a failed write after refresh fails", async () => {
+  const row = event();
+  const f = fixture({ rows: [row], refreshFails: true });
+  f.ui.button("Open Challenge").props.onClick();
+  await f.ui.flush();
+  assert.match(f.ui.text(), /Marked as read. Refresh to sync notifications/);
+  assert.doesNotMatch(f.ui.text(), /Could not update this notification/);
+  const receipts = f.calls.filter(([name]) => name === "rpc");
+  assert.deepEqual(JSON.parse(JSON.stringify(receipts)), [
+    ["rpc", "mark_account_notification_read", { _notification: row.id }],
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1))), [
+    "navigate",
+    { to: "/challenge", search: { challenge: row.challenge_id } },
+  ]);
 });
 
 test("server functions ignore forged client actor/recipient and use authenticated context", async () => {

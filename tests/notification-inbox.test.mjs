@@ -33,15 +33,16 @@ function inboxFixture({ fail = false, pending = null } = {}) {
   const query = { data: [invitation], isLoading: false, isError: false, refetch: async () => {} };
   const calls = [];
   const queryClient = new QueryClient();
+  queryClient.setQueryData(["authenticated-user"], { id: "inbox-owner" });
   queryClient.invalidateQueries = async ({ queryKey }) => {
     calls.push(["invalidate", queryKey]);
     if (queryKey[0] === "challenge-invitations") query.data = [];
   };
   const ui = accountUI(
     "src/components/ChallengeInvitations.tsx",
-    "ChallengeInvitations",
+    "ChallengeInvitationList",
     {
-      "@/lib/challenge-invitations": { useChallengeInvitations: () => query },
+      "@/lib/challenge-invitations": {},
       "@/components/ChallengeInvitationDetails": {
         ChallengeInvitationDetails: "InvitationDetails",
       },
@@ -61,7 +62,7 @@ function inboxFixture({ fail = false, pending = null } = {}) {
         },
       },
     },
-    { inbox: true },
+    { inbox: true, invitations: query },
   );
   return { ui, query, calls };
 }
@@ -136,14 +137,16 @@ test("Accept preserves RPC -> cache refresh -> Challenge navigation and clears t
   await ui.flush();
   assert.deepEqual(plain(calls[0]), ["accept", { data: { invitationId: "invite" } }]);
   assert.deepEqual(plain(calls.filter(([name]) => name === "invalidate").map(([, key]) => key)), [
-    ["challenge-invitations", "mine"],
     ["challenge"],
     ["challenge-members"],
-    ["account-notifications"],
+    ["streak", "inbox-owner"],
+    ["account-notifications", "inbox-owner"],
+    ["challenge-invitations", "mine", "inbox-owner"],
   ]);
   assert.deepEqual(plain(calls.at(-1)), ["navigate", { to: "/challenge" }]);
   assert.equal(bell.find("span").length, 0);
-  assert.match(ui.text(), /You're all caught up\.No new notifications\./);
+  assert.equal(query.data.length, 0);
+  assert.equal(ui.find("Card").length, 0);
 });
 
 test("Decline uses the existing RPC, clears actionable count, and stays in the inbox", async () => {

@@ -625,3 +625,124 @@ test("accept/cancel competing outcomes never create a false acceptance or leave 
     );
   }
 });
+
+const badgeSql = "SELECT public.account_notification_badge_v1($1) badge";
+async function badgeFor(owner) {
+  await asService(db);
+  await db.exec("SET ROLE service_role");
+  try {
+    return (await db.query(badgeSql, [owner])).rows[0].badge;
+  } finally {
+    await asService(db);
+  }
+}
+
+test("bounded badge RPC is invoker, has an empty search_path, and grants effective execution only to the service role", async () => {
+  const who = await user();
+  const result = await db.query(`SELECT
+    has_function_privilege('anon', 'public.account_notification_badge_v1(uuid)', 'EXECUTE') anon,
+    has_function_privilege('authenticated', 'public.account_notification_badge_v1(uuid)', 'EXECUTE') authenticated,
+    has_function_privilege('service_role', 'public.account_notification_badge_v1(uuid)', 'EXECUTE') service_role,
+    p.prosecdef, p.proconfig
+    FROM pg_proc p WHERE p.oid = 'public.account_notification_badge_v1(uuid)'::regprocedure`);
+  assert.deepEqual(result.rows[0], {
+    anon: false,
+    authenticated: false,
+    service_role: true,
+    prosecdef: false,
+    proconfig: ['search_path=""'],
+  });
+  for (const role of ["anon", "authenticated"]) {
+    await db.exec("SET ROLE " + role);
+    try {
+      await assert.rejects(db.query(badgeSql, [who]), (error) => error.code === "42501");
+    } finally {
+      await asService(db);
+    }
+  }
+  await assert.rejects(badgeFor(null), (error) => error.code === "22023");
+  await assert.rejects(badgeFor(randomUUID()), (error) => error.code === "22023");
+  await assert.rejects(badgeFor("not-a-uuid"), (error) => error.code === "22P02");
+  const empty = await badgeFor(who);
+  assert.deepEqual(Object.keys(empty).sort(), ["asOf", "count", "nextExpiry"]);
+  assert.equal(empty.count, 0);
+  assert.equal(empty.nextExpiry, null);
+  assert.ok(Number.isFinite(Date.parse(empty.asOf)));
+});
+
+test("bounded badge matches the authored model for all authoritative kinds, strictly expired receipts and no-event invites", async () => {
+  const { notificationBadgeCount } = await import("../src/lib/account-notification-model.ts");
+  const [actor, owner] = await pair();
+  const add = async (label, expires, invitationOwner = owner, state = "pending") => {
+    const challenge = randomUUID();
+    await db.query(
+      "INSERT INTO public.challenges(id,created_by,name,start_date) VALUES($1,$2,$3,CURRENT_DATE)",
+      [challenge, actor, label],
+    );
+    const row = (
+      await db.query(
+        `INSERT INTO public.challenge_invitations
+      (challenge_id,created_by,invited_user_id,invited_username_snapshot,invited_email,token_hash,expires_at,accepted_at,revoked_at)
+      VALUES($1,$2,$3,(SELECT username FROM public.profiles WHERE id=$3),CASE WHEN $3::uuid IS NULL THEN 'fixture@example.test' END,$4,
+        now()+($5::int*interval '1 day'),CASE WHEN $6='accepted' THEN now() END,
+        CASE WHEN $6='revoked' THEN now() END)
+      RETURNING id,expires_at`,
+        [challenge, actor, invitationOwner, randomUUID(), expires, state],
+      )
+    ).rows[0];
+    return { ...row, challenge };
+  };
+  const eligible = await add("Pending", 1);
+  const eventless = await add("Pending without event", 2);
+  const expired = await add("Expired", 0);
+  const accepted = await add("Accepted", 2, owner, "accepted");
+  const revoked = await add("Revoked", 2, owner, "revoked");
+  await add("Email only", 2, null);
+  await db.query(
+    "UPDATE public.account_notification_events SET read_at=now() WHERE invitation_id=$1",
+    [eligible.id],
+  );
+  await db.query("DELETE FROM public.account_notification_events WHERE invitation_id=$1", [
+    eventless.id,
+  ]);
+  for (const [invite, kind, isRead] of [
+    [eligible, "challenge_invitation_received", false],
+    [expired, "challenge_invitation_received", false],
+    [expired, "challenge_invitation_received", true],
+    [accepted, "challenge_invitation_accepted", false],
+    [revoked, "challenge_invitation_declined", false],
+    [revoked, "challenge_invitation_received", false],
+  ]) {
+    await db.query(
+      `INSERT INTO public.account_notification_events
+      (recipient_user_id, actor_user_id, event_type, challenge_id, invitation_id, dedupe_key, read_at)
+      VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7 THEN now() END)`,
+      [owner, actor, kind, invite.challenge, invite.id, randomUUID(), isRead],
+    );
+  }
+  const token = randomUUID();
+  await send(actor, owner, token);
+  await call(owner, "accept_community_friend_request", [actor, token]);
+  const { id: relationshipId } = await relationship(actor, owner);
+  await db.query(
+    `INSERT INTO public.account_notification_events
+    (recipient_user_id, actor_user_id, event_type, community_relationship_id, community_request_id, dedupe_key)
+    SELECT $1,$2, CASE WHEN n=1 THEN 'friend_request_received' ELSE 'friend_request_accepted' END,
+      $3,gen_random_uuid(),'fixture:'||$1::uuid::text||':'||n FROM generate_series(1,140) n`,
+    [owner, actor, relationshipId],
+  );
+  const events = (
+    await db.query("SELECT * FROM public.account_notification_events WHERE recipient_user_id=$1", [
+      owner,
+    ])
+  ).rows;
+  const invitations = (
+    await db.query("SELECT * FROM public.list_my_challenge_invitations($1)", [owner])
+  ).rows;
+  const result = await badgeFor(owner);
+  assert.equal(invitations.length, 2);
+  assert.equal(result.count, 146);
+  assert.equal(result.count, notificationBadgeCount(events, invitations));
+  assert.equal(new Date(result.nextExpiry).getTime(), new Date(eligible.expires_at).getTime());
+  assert.equal((await badgeFor(actor)).count, 1, "other recipient's accepted event stays isolated");
+});

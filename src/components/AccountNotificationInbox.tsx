@@ -1,7 +1,6 @@
-import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChallengeInvitations } from "./ChallengeInvitations";
+import { ChallengeInvitationList } from "./ChallengeInvitations";
 import { useNotificationInbox } from "@/lib/account-notifications";
 import {
   isCommunityNotification,
@@ -9,13 +8,14 @@ import {
   type AccountNotification,
 } from "@/lib/account-notification-model";
 import { supabase } from "@/integrations/supabase/client";
+import { refreshAcknowledgedNotifications } from "@/lib/account-notification-sync";
+import { useNotificationAction } from "./useNotificationAction";
 
 export function AccountNotificationInbox() {
   const { events, invitations } = useNotificationInbox();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, notice, begin } = useNotificationAction();
   const actionable = new Set(invitations.data?.map((invitation) => invitation.invitation_id));
   const history =
     events.data?.filter(
@@ -25,9 +25,9 @@ export function AccountNotificationInbox() {
     ) ?? [];
 
   const read = async (event: AccountNotification, open = false) => {
-    if (pending) return;
-    setPending(event.id);
-    setError(null);
+    const action = begin(event.id, event.recipient_user_id);
+    if (!action) return;
+    let acknowledged = !!event.read_at;
     try {
       if (!event.read_at) {
         const result = await (supabase.rpc as unknown as UntypedRpc)(
@@ -37,7 +37,10 @@ export function AccountNotificationInbox() {
           },
         );
         if (result.error || !result.data) throw new Error("Read receipt unavailable");
-        await queryClient.invalidateQueries({ queryKey: ["account-notifications"] });
+        acknowledged = true;
+        const refreshed = await refreshAcknowledgedNotifications(queryClient, action.scope);
+        if (!action.isCurrent()) return;
+        if (!refreshed) action.setNotice("Marked as read. Refresh to sync notifications.");
       }
       if (open) {
         if (isCommunityNotification(event)) {
@@ -47,15 +50,19 @@ export function AccountNotificationInbox() {
         }
       }
     } catch {
-      setError("Could not update this notification. Please try again.");
+      action.setError(
+        acknowledged
+          ? "Could not open this notification. Please try again."
+          : "Could not update this notification. Please try again.",
+      );
     } finally {
-      setPending(null);
+      action.finish();
     }
   };
 
   return (
     <div className="space-y-4">
-      {invitations.data?.length || invitations.isError ? <ChallengeInvitations inbox /> : null}
+      <ChallengeInvitationList invitations={invitations} inbox />
       {events.isLoading ? (
         <div
           className="h-20 animate-pulse rounded-2xl bg-card"
@@ -85,6 +92,11 @@ export function AccountNotificationInbox() {
       {error ? (
         <p role="alert" className="text-sm text-danger">
           {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {notice}
         </p>
       ) : null}
       {history.map((event) => (

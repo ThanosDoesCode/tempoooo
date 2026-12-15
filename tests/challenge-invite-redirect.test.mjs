@@ -86,6 +86,7 @@ test("username invitations let both creator and recipient open the Challenge", a
   );
   assert.match(
     invitations,
-    /await acceptChallengeInvitationById[\s\S]*await refresh\(\);[\s\S]*await navigate\(\{ to: "\/challenge" \}\)/,
+    /await acceptChallengeInvitationById[\s\S]*await refresh\(scope\);[\s\S]*await navigate\(\{ to: "\/challenge" \}\)/,
   );
+  assert.match(invitations, /refreshAcknowledgedNotifications\(queryClient, scope, true\)/);
 });

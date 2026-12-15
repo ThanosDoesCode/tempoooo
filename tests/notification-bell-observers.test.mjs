@@ -35,6 +35,7 @@ function fixture(t) {
   let response = (kind, id) => (kind === "inbox" ? [event(id)] : []);
   const react = {
     useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+    useRef: (current) => ({ current }),
     useEffect() {},
   };
   const reactQuery = {
@@ -103,7 +104,7 @@ function fixture(t) {
         react,
         "@tanstack/react-query": reactQuery,
         "@tanstack/react-router": { useNavigate: () => () => {} },
-        "./ChallengeInvitations": { ChallengeInvitations: "ChallengeInvitations" },
+        "./ChallengeInvitations": { ChallengeInvitationList: "ChallengeInvitations" },
         "@/lib/account-notifications": inbox,
         "@/lib/account-notification-model": notifications,
         "@/integrations/supabase/client": { supabase: {} },

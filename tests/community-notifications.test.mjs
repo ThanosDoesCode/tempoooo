@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -31,8 +32,13 @@ const clean = (value) => JSON.parse(JSON.stringify(value));
 function inbox(rows) {
   const calls = [];
   const query = { data: rows, isLoading: false, isError: false };
+  const client = new QueryClient();
+  client.invalidateQueries = async ({ queryKey }) => {
+    calls.push(["invalidate", clean(queryKey)]);
+    query.data = query.data.map((e) => ({ ...e, read_at: "read" }));
+  };
   const ui = accountUI("src/components/AccountNotificationInbox.tsx", "AccountNotificationInbox", {
-    "./ChallengeInvitations": { ChallengeInvitations: "ChallengeInvitations" },
+    "./ChallengeInvitations": { ChallengeInvitationList: "ChallengeInvitations" },
     "@/lib/account-notifications": {
       useNotificationInbox: () => ({
         events: query,
@@ -48,14 +54,7 @@ function inbox(rows) {
         },
       },
     },
-    "@tanstack/react-query": {
-      useQueryClient: () => ({
-        invalidateQueries: async ({ queryKey }) => {
-          calls.push(["invalidate", clean(queryKey)]);
-          query.data = query.data.map((e) => ({ ...e, read_at: "read" }));
-        },
-      }),
-    },
+    "@tanstack/react-query": { useQueryClient: () => client },
     "@tanstack/react-router": {
       useNavigate: () => async (options) => calls.push(["navigate", clean(options)]),
     },
@@ -77,7 +76,7 @@ for (const [kind, copy] of [
       await f.ui.flush();
       assert.deepEqual(f.calls, [
         ["rpc", "mark_account_notification_read", { _notification: row.id }],
-        ["invalidate", ["account-notifications"]],
+        ["invalidate", ["account-notifications", row.recipient_user_id]],
         ["navigate", { to: "/community/$userId", params: { userId: row.actor_user_id } }],
       ]);
       assert.equal(notificationBadgeCount(f.query.data, []), 0);

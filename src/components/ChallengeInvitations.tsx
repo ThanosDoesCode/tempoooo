@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Dialog from "@/components/ui/dialog-root";
@@ -6,76 +5,104 @@ import { format, parseISO } from "date-fns";
 import { Card, PendingLabel, SectionTitle } from "@/components/ui-kit";
 import { ChallengeInvitationDetails } from "@/components/ChallengeInvitationDetails";
 import { useChallengeInvitations } from "@/lib/challenge-invitations";
-import { captureSourceScope, refreshRunStreak } from "@/lib/source-sync";
+import { type captureSourceScope, refreshRunStreak, refreshSourceReaders } from "@/lib/source-sync";
+import { refreshAcknowledgedNotifications } from "@/lib/account-notification-sync";
+import { useNotificationAction } from "./useNotificationAction";
 import {
   acceptChallengeInvitationById,
   declineChallengeInvitation,
 } from "@/lib/privileged-rpcs.functions";
 
-export function ChallengeInvitations({ inbox = false }: { inbox?: boolean }) {
+export function ChallengeInvitations() {
   const invitations = useChallengeInvitations();
+  return <ChallengeInvitationList invitations={invitations} />;
+}
+
+export function ChallengeInvitationList({
+  invitations,
+  inbox = false,
+}: {
+  invitations: ReturnType<typeof useChallengeInvitations>;
+  inbox?: boolean;
+}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const refresh = async () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["challenge-invitations", "mine"] }),
-      queryClient.invalidateQueries({ queryKey: ["challenge"] }),
-      queryClient.invalidateQueries({ queryKey: ["challenge-members"] }),
-      queryClient.invalidateQueries({ queryKey: ["account-notifications"] }),
+  const { pending, error, notice, begin } = useNotificationAction();
+  const refresh = async (scope: ReturnType<typeof captureSourceScope>) => {
+    const [notifications, challenge] = await Promise.all([
+      refreshAcknowledgedNotifications(queryClient, scope, true),
+      refreshSourceReaders(queryClient, [["challenge"], ["challenge-members"]], scope),
     ]);
+    return notifications && challenge;
+  };
 
   const accept = async (invitationId: string) => {
-    if (pending) return;
-    const scope = captureSourceScope(queryClient);
-    setPending(invitationId);
-    setError(null);
+    const action = begin(invitationId);
+    if (!action) return;
+    const { scope } = action;
+    let acknowledged = false;
     try {
       await acceptChallengeInvitationById({ data: { invitationId } });
+      acknowledged = true;
       if (!scope.isCurrent()) return;
       void refreshRunStreak(queryClient, scope);
-      await refresh();
-      if (!scope.isCurrent()) return;
+      const synced = await refresh(scope);
+      if (!action.isCurrent()) return;
+      if (!synced) action.setNotice("Invitation accepted. Refresh to sync notifications.");
       await navigate({ to: "/challenge" });
     } catch {
-      setError(
-        "This invitation could not be accepted. It may have expired or the Challenge may be full.",
+      action.setError(
+        acknowledged
+          ? "Invitation accepted. Open Challenge to continue."
+          : "This invitation could not be accepted. It may have expired or the Challenge may be full.",
       );
     } finally {
-      setPending(null);
+      action.finish();
     }
   };
 
   const decline = async (invitationId: string) => {
-    if (pending) return;
-    setPending(invitationId);
-    setError(null);
+    const action = begin(invitationId);
+    if (!action) return;
     try {
       await declineChallengeInvitation({ data: { invitationId } });
-      await refresh();
     } catch {
-      setError("This invitation could not be declined. Try again.");
+      action.setError("This invitation could not be declined. Try again.");
+      action.finish();
+      return;
+    }
+    try {
+      const { scope } = action;
+      if (!scope.isCurrent()) return;
+      const synced = await refresh(scope);
+      if (!synced) action.setNotice("Invitation declined. Refresh to sync notifications.");
     } finally {
-      setPending(null);
+      action.finish();
     }
   };
 
-  if (invitations.isLoading)
+  const feedback = (
+    <>
+      {error ? (
+        <p className="mt-2 text-xs text-danger" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
+          {notice}
+        </p>
+      ) : null}
+    </>
+  );
+  if (invitations.isLoading && (!inbox || invitations.data?.length))
     return (
       <div
         className="mt-3 h-24 animate-pulse rounded-2xl bg-card"
         aria-label="Loading invitations"
       />
     );
-  if (!invitations.data?.length && !invitations.isError) {
-    return inbox ? (
-      <div className="rounded-[20px] bg-card p-5">
-        <h2 className="text-base font-semibold">You're all caught up.</h2>
-        <p className="mt-1 text-sm text-muted-foreground">No new notifications.</p>
-      </div>
-    ) : null;
-  }
+  if (!invitations.data?.length && !invitations.isError) return error || notice ? feedback : null;
   return (
     <section
       aria-label={inbox ? "New notifications" : "Challenge invitations"}
@@ -165,11 +192,7 @@ export function ChallengeInvitations({ inbox = false }: { inbox?: boolean }) {
           ))}
         </div>
       )}
-      {error ? (
-        <p className="mt-2 text-xs text-danger" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {feedback}
     </section>
   );
 }

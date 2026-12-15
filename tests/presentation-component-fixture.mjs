@@ -69,6 +69,18 @@ export function presentationComponent(file, modules = {}, globals = {}) {
       if (name === "@/lib/startup") return require("../src/lib/startup.ts");
       if (name === "@/lib/workout-completion-sync")
         return require("../src/lib/workout-completion-sync.ts");
+      if (name === "@/lib/account-notification-badge-query")
+        return { accountNotificationBadgeEnabled: false };
+      if (name === "./account-notification-badge.ts")
+        return require("../src/lib/account-notification-badge.ts");
+      if (name === "./useNotificationAction")
+        return presentationComponent(
+          "src/components/useNotificationAction.ts",
+          { ...modules, "@/lib/auth": modules["@/lib/auth"] ?? accountReadFixture() },
+          globals,
+        );
+      if (name === "@/lib/account-notification-sync" || name === "./account-notification-sync.ts")
+        return require("../src/lib/account-notification-sync.ts");
       if (name === "@/lib/source-sync" || name === "./source-sync.ts")
         return require("../src/lib/source-sync.ts");
       if (name === "@/lib/source-query-keys" || name === "./source-query-keys.ts")

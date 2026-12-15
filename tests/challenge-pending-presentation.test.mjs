@@ -464,7 +464,7 @@ test("Challenge route waiting guard precedes active/pre-start metrics; invitatio
   );
   assert.match(
     receiver,
-    /await acceptChallengeInvitationById[\s\S]*await refresh\(\)[\s\S]*navigate\(\{ to: "\/challenge"/,
+    /await acceptChallengeInvitationById[\s\S]*await refresh\(scope\)[\s\S]*navigate\(\{ to: "\/challenge"/,
   );
   assert.match(receiver, /declineChallengeInvitation/);
   assert.doesNotMatch(route + send, /location.reload|setQueryData\(\["challenge-members"/);
