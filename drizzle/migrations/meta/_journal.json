@@ -78,6 +78,20 @@
       "when": 1795387244777,
       "tag": "0010_calorie_recommendation_local_day",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797563868998,
+      "tag": "0011_community_v2_privacy_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797563914069,
+      "tag": "0012_community_workout_publication",
+      "breakpoints": true
     }
   ]
 }

@@ -2757,6 +2757,16 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      community_weekly_leaderboard: {
+        Args: {
+          _activity_type: string
+          _after_distance?: number
+          _after_user?: string
+          _limit?: number
+          _timezone: string
+        }
+        Returns: Json
+      }
       complete_bulk_onboarding: {
         Args: {
           _available_equipment: string[]
@@ -2984,6 +2994,21 @@ export type Database = {
         Args: { _activity: string; _lease: string; _succeeded: boolean }
         Returns: boolean
       }
+      get_community_activity_event: {
+        Args: { _event: string }
+        Returns: {
+          activity_date: string
+          actor_user_id: string
+          duration_seconds: number
+          event_type: string
+          flame_count: number
+          has_flame: boolean
+          id: string
+          occurred_at: string
+          published_at: string
+          username: string
+        }[]
+      }
       get_community_profile: {
         Args: { _user: string }
         Returns: {
@@ -3005,6 +3030,14 @@ export type Database = {
       link_planned_activity_session: {
         Args: { _id: string; _session: string }
         Returns: boolean
+      }
+      list_community_activity_events: {
+        Args: {
+          _before_id?: string
+          _before_published_at?: string
+          _limit?: number
+        }
+        Returns: Json
       }
       list_community_people: {
         Args: { _after?: string; _kind: string }
@@ -3310,6 +3343,10 @@ export type Database = {
           _week: number
         }
         Returns: number
+      }
+      set_community_flame: {
+        Args: { _enabled: boolean; _event: string }
+        Returns: boolean
       }
       start_bulk_training_session: {
         Args: { _plan_day: string }
