@@ -2757,6 +2757,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      community_recognition_status: {
+        Args: { _challenge: string; _code: string }
+        Returns: Json
+      }
       community_weekly_leaderboard: {
         Args: {
           _activity_type: string
@@ -3009,6 +3013,28 @@ export type Database = {
           username: string
         }[]
       }
+      get_community_activity_event_v2: {
+        Args: { _event: string }
+        Returns: {
+          activity_date: string
+          actor_user_id: string
+          distance_km: number
+          duration_seconds: number
+          event_type: string
+          flame_count: number
+          has_flame: boolean
+          id: string
+          occurred_at: string
+          pace_seconds_per_km: number
+          published_at: string
+          speed_kmh: number
+          username: string
+        }[]
+      }
+      get_community_activity_event_v3: {
+        Args: { _event: string }
+        Returns: Json
+      }
       get_community_profile: {
         Args: { _user: string }
         Returns: {
@@ -3035,6 +3061,24 @@ export type Database = {
         Args: {
           _before_id?: string
           _before_published_at?: string
+          _limit?: number
+        }
+        Returns: Json
+      }
+      list_community_activity_events_v2: {
+        Args: {
+          _before_id?: string
+          _before_published_at?: string
+          _limit?: number
+        }
+        Returns: Json
+      }
+      list_community_activity_events_v3: {
+        Args: {
+          _before_id?: string
+          _before_published_at?: string
+          _include_recognition?: boolean
+          _include_run_ride?: boolean
           _limit?: number
         }
         Returns: Json
@@ -3066,6 +3110,10 @@ export type Database = {
           travel_pause_home_countries: string[]
           weekly_target_km: number
         }[]
+      }
+      list_my_community_recognition_status: {
+        Args: { _challenge: string }
+        Returns: Json
       }
       log_bulk_meal_preset:
         | {
@@ -3149,6 +3197,19 @@ export type Database = {
           travel_pause_home_countries: string[]
           weekly_target_km: number
         }[]
+      }
+      preview_community_recognition: {
+        Args: {
+          _challenge: string
+          _code: string
+          _disclosure?: string
+          _timezone: string
+        }
+        Returns: Json
+      }
+      publish_community_recognition: {
+        Args: { _intent: string; _request: string }
+        Returns: Json
       }
       recompute_streak: { Args: { _timezone: string }; Returns: Json }
       refresh_active_bulk_training_bodyweight: {
@@ -3427,6 +3488,10 @@ export type Database = {
       username_available: {
         Args: { _caller: string; _username: string }
         Returns: boolean
+      }
+      withdraw_community_recognition: {
+        Args: { _event: string; _request: string }
+        Returns: Json
       }
     }
     Enums: {
