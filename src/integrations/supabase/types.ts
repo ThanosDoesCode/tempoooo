@@ -2663,6 +2663,14 @@ export type Database = {
         Args: { _request_id: string; _user: string }
         Returns: undefined
       }
+      account_notification_badge_v1: {
+        Args: { _caller: string }
+        Returns: Json
+      }
+      account_notification_page_v1: {
+        Args: { _caller: string; _cursor?: Json; _page_size?: number }
+        Returns: Json
+      }
       activate_bulk_training_plan: {
         Args: { _plan_id: string }
         Returns: undefined
